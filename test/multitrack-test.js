@@ -18,3 +18,7 @@ assert.ok(plan.args.includes('slow.mp4')&&plan.args.includes('fast.mp4'));
 
 assert.match(plan.filter,/pan=stereo\|c0=1\*c0\|c1=0\.5\*c1/);
 assert.match(plan.filter,/equalizer=f=1200/);
+
+const {keyExpr}=require('../shared/render-plan');
+assert.match(keyExpr([{t:0,v:0,ease:'hold'},{t:1,v:1}]),/if\(lt\(/);
+assert.match(keyExpr([{t:0,v:0,ease:'out'},{t:1,v:1}]),/1-\(/);

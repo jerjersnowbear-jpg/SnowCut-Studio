@@ -14,7 +14,9 @@ export function keyAt(list, t, def, smooth = true) {
     const b = P[i + 1];
     if (t < b.t) {
       const u = Math.max(0, Math.min(1, (t - a.t) / Math.max(1e-4, b.t - a.t)));
-      return a.v + (b.v - a.v) * (smooth ? u * u * (3 - 2 * u) : u);
+      const mode=smooth===false?'linear':a.ease||'smooth';
+      const q=mode==='linear'?u:mode==='hold'?0:mode==='in'?u*u:mode==='out'?1-(1-u)*(1-u):u*u*(3-2*u);
+      return a.v+(b.v-a.v)*q;
     }
   }
   return P[P.length - 1].v;
@@ -41,8 +43,8 @@ export function setKeys(item, t, values) {
   for (const [p, v] of Object.entries(values)) {
     const list = (item.keys[p] = item.keys[p] || []);
     const i = list.findIndex((k) => Math.abs(k.t - t) < TOL);
-    if (i >= 0) list[i] = { t: list[i].t, v };
-    else list.push({ t, v });
+    if (i >= 0) list[i] = { ...list[i], v };
+    else list.push({ t, v, ease: item.keyEase || 'smooth' });
     list.sort((a, b) => a.t - b.t);
   }
 }
@@ -61,11 +63,11 @@ export function shiftKeys(item, dt, maxT = Infinity) {
     const list = item.keys[p];
     if (!list?.length) continue;
     const before = list.filter((k) => k.t - dt < 0);
-    const kept = list.map((k) => ({ t: k.t - dt, v: k.v })).filter((k) => k.t >= 0 && k.t <= maxT);
+    const kept = list.map((k) => ({ ...k, t: k.t - dt })).filter((k) => k.t >= 0 && k.t <= maxT);
     if (before.length && dt > 0) {
       // keep the value the curve had at the new start
       const v0 = keyAt(list, dt, before[before.length - 1].v);
-      if (!kept.length || kept[0].t > TOL) kept.unshift({ t: 0, v: v0 });
+      if (!kept.length || kept[0].t > TOL) kept.unshift({ t: 0, v: v0, ease: before[before.length - 1].ease || 'smooth' });
     }
     item.keys[p] = kept;
   }

@@ -1043,6 +1043,8 @@ export class Inspector {
       );
       if (m?.hasAudio) timing.append(slider({ label: 'Its sound', min: 0, max: 1.5, value: o.volume || 0, fmt: (v) => (v ? pct(v) : 'Muted'), def: 0, onInput: (v) => upd((pp) => (get(pp).volume = v), 'ovol') }));
     } else timing.append(el('div', { class: 'row two' }, el('label', {}, 'Duration'), numField(o.dur, 0.5, 0.5, 600, (v) => upd((pp) => (get(pp).dur = v), 'odur'))));
+    if(o.kind==='video')timing.append(hint('Slip moves the source in/out without moving the clip on the timeline.'),
+      el('div',{class:'btn-row'},...[-1,-0.1,0.1,1].map(delta=>el('button',{class:'btn small',onclick:()=>{store.update(pp=>{const x=get(pp);const len=x.out-x.in;const begin=clamp(x.in+delta,0,Math.max(0,(m?.duration||x.out)-len));x.in=begin;x.out=begin+len;});this.render();}},(delta>0?'+':'')+delta+'s'))));
     timing.append(el('div', { class: 'btn-row', style: { marginTop: '6px' } }, el('button', { class: 'btn small', onclick: () => upd((pp) => (get(pp).start = this.preview.time), 'ost') }, 'Start at playhead'), el('button', { class: 'btn small', onclick: () => this.actions.duplicate?.() }, 'Duplicate'), delBtn));
     this.body.append(timing, sec(['Color', el('button', { class: 'btn small ghost', onclick: () => upd((pp) => (get(pp).color = { ...NO_COLOR }), 'ocreset') }, 'Reset')], ...colorSliders(o, get, `oc-${o.id}`)));
   }
@@ -1088,6 +1090,7 @@ export class Inspector {
     this.body.append(
       sec(
         'Placement',
+        el('div',{class:'row two'},el('label',{},'Source in (slip)'),numField(item.in,0.1,0,Math.max(0,(m?.duration||item.out)-aDur(item)),v=>upd(pr=>{const x=get(pr),len=x.out-x.in;x.in=v;x.out=v+len;},'audio-slip'))),
         el('div', { class: 'row two' }, el('label', {}, 'Starts at'), numField(item.start, 0.1, 0, 36000, (v) => upd((pr) => (get(pr).start = v), 'ast'))),
         el('div', { class: 'row two' }, el('label', {}, 'Track'), seg([['voice', 'Voice'], ['music', 'Music'], ['sfx', 'Sound FX']], track, (id) => {
           if (id === track) return;

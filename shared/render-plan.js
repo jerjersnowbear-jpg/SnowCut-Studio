@@ -116,7 +116,8 @@ function keyExpr(pts, v = 't', { smooth = true, scale = 1, add = 0 } = {}) {
     const b = P[i + 1];
     const span = Math.max(1e-4, b.t - a.t);
     const u = `clip((${v}-${n(a.t)})/${n(span)},0,1)`;
-    const e = smooth ? `${u}*${u}*(3-2*${u})` : u;
+    const mode=smooth===false?'linear':a.ease||'smooth';
+    const e=mode==='linear'?u:mode==='hold'?`if(lt(${u},1),0,1)`:mode==='in'?`${u}*${u}`:mode==='out'?`(1-(1-${u})*(1-${u}))`:`${u}*${u}*(3-2*${u})`;
     return `${val(a.v)}+(${n((b.v - a.v) * scale)})*${e}`;
   };
   const node = (lo, hi) => {
@@ -524,6 +525,9 @@ function buildPlan(job) {
       const F = n(Math.max(0.2, Math.min(1.2, t.dur / 3)));
       if (anim === 'rise') pos = `x=0:y='${n(t.rise || H * 0.06)}*pow(1-clip((t-${S})/${F},0,1),3)'`;
       else if (anim === 'slide') pos = `x='-${n(t.slide || W * 0.08)}*pow(1-clip((t-${S})/${F},0,1),3)':y=0`;
+      else if (anim === 'right') pos = `x='${n(W*0.16)}*pow(1-clip((t-${S})/${F},0,1),3)':y=0`;
+      else if (anim === 'bounce') pos = `x=0:y='-${n(H*0.18)}*pow(1-clip((t-${S})/${F},0,1),2)*cos(clip((t-${S})/${F},0,1)*12.566370614359172)'`;
+      else if (anim === 'drift') pos = `x='${n(W*0.08)}*(clip((t-${S})/${n(Math.max(0.05,t.dur))},0,1)-0.5)':y=0`;
       else if (anim === 'credits') pos = `x=0:y='main_h-(t-${S})*${n(((t.scrollH || H) + H) / t.dur)}'`;
       graph.push(`[${v}][t${j}]overlay=${pos}:eval=frame:eof_action=pass[vt${j}]`);
       v = `vt${j}`;

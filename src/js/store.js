@@ -45,6 +45,9 @@ export const TITLE_ANIMS = [
   { id: 'fade', name: 'Fade' },
   { id: 'rise', name: 'Rise up' },
   { id: 'slide', name: 'Slide in' },
+  { id: 'right', name: 'Slide from right' },
+  { id: 'bounce', name: 'Bounce in' },
+  { id: 'drift', name: 'Drift' },
   { id: 'type', name: 'Type on' },
   { id: 'none', name: 'None' },
 ];

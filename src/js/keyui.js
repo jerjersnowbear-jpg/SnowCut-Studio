@@ -85,6 +85,13 @@ export function keySection(item, kind, preview, onChange = () => {}) {
     }
     rows.push(liveSlider('Opacity', 0, 1, 0.01, () => valueOf('opacity'), set('opacity')));
   }
+  const ease = el('select',{class:'field'},...[
+    ['smooth','Smooth (ease in/out)'],['linear','Linear'],['in','Ease in'],['out','Ease out'],['hold','Hold / step']
+  ].map(([value,label])=>el('option',{value},label)));
+  ease.value=cur().keyEase||'smooth';
+  ease.addEventListener('change',()=>{store.update(pp=>{
+    const x=get(pp);x.keyEase=ease.value;for(const prop of props)for(const point of x.keys?.[prop]||[])point.ease=ease.value;
+  },{source:'inspector'});onChange();refreshAll();});
   const info = el('p', { class: 'hint' });
   const addBtn = el('button', { class: 'btn small', html: `${icon('diamond', 13)} Add keyframe` });
   const delBtn = el('button', { class: 'btn small', html: `${icon('x', 13)} Remove` });
@@ -136,6 +143,7 @@ export function keySection(item, kind, preview, onChange = () => {}) {
     { class: 'sec keysec' },
     el('h4', {}, kind === 'camera' ? 'Camera moves (keyframes)' : 'Animate (keyframes)', el('span', { class: 'key-nav' }, prevBtn, nextBtn)),
     ...rows,
+    el('div',{class:'row two'},el('label',{},'Motion curve'),ease),
     el('div', { class: 'btn-row' }, addBtn, delBtn, clearBtn),
     info
   );

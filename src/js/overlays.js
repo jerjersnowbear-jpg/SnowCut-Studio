@@ -468,6 +468,9 @@ export function titleOffset(t, time, W, H) {
   const e = Math.pow(1 - p, 3);
   if (t.anim === 'rise') return { x: 0, y: H * 0.06 * e };
   if (t.anim === 'slide') return { x: -W * 0.08 * e, y: 0 };
+  if (t.anim === 'right') return { x: W * 0.16 * e, y: 0 };
+  if (t.anim === 'bounce') return { x: 0, y: -H * 0.18 * (1-p)*(1-p)*Math.cos(p*12.566370614359172) };
+  if (t.anim === 'drift') return { x: W*0.08*(Math.max(0,Math.min(1,(time-t.start)/Math.max(0.05,t.dur)))-0.5), y:0 };
   return { x: 0, y: 0 };
 }
 

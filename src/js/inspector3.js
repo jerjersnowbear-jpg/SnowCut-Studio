@@ -191,13 +191,32 @@ export function overlayExtras(insp, o) {
   const setMask = (patch) => upd((p) => (get(p).mask = { shape: 'ellipse', x: 0.5, y: 0.5, w: 0.8, h: 0.8, feather: 0.06, invert: false, ...(get(p).mask || {}), ...patch }), 'mask');
   const maskSec = sec(
     'Mask',
-    seg([['none', 'None'], ['ellipse', 'Oval'], ['rect', 'Box'], ['round', 'Rounded']], mk?.shape || 'none', (id) => {
+    seg([['none', 'None'], ['ellipse', 'Oval'], ['rect', 'Box'], ['round', 'Rounded'], ['diamond','Diamond'], ['star','Star'], ['polygon','Draw polygon']], mk?.shape || 'none', (id) => {
       if (id === 'none') upd((p) => (get(p).mask = null), 'mshape');
       else setMask({ shape: id });
       insp.render();
     })
   );
   if (mk) {
+    if(mk.shape==='polygon'){
+      const grid=el('canvas',{width:240,height:160,style:{width:'100%',height:'auto',border:'1px solid var(--line)',cursor:'crosshair',background:'#10151b'}});
+      const read=()=>get(store.project)?.mask?.points||[];
+      function paint(){
+        const g=grid.getContext('2d'),w=grid.width,h=grid.height,pts=read();
+        g.clearRect(0,0,w,h);g.strokeStyle='#394350';g.lineWidth=1;
+        for(let j=1;j<4;j++){g.beginPath();g.moveTo(w*j/4,0);g.lineTo(w*j/4,h);g.moveTo(0,h*j/4);g.lineTo(w,h*j/4);g.stroke();}
+        if(pts.length){g.beginPath();pts.forEach((p,j)=>j?g.lineTo(p.x*w,p.y*h):g.moveTo(p.x*w,p.y*h));if(pts.length>=3){g.closePath();g.fillStyle='rgba(234,197,125,.18)';g.fill();}g.strokeStyle='#eac57d';g.stroke();}
+        for(const p of pts){g.beginPath();g.arc(p.x*w,p.y*h,3,0,Math.PI*2);g.fillStyle='#eac57d';g.fill();}
+      }
+      grid.addEventListener('pointerdown',ev=>{
+        const r=grid.getBoundingClientRect(),pts=read();
+        if(pts.length>=64)return toast('Polygon limit is 64 points.','error');
+        setMask({points:[...pts,{x:clamp((ev.clientX-r.left)/r.width,0,1),y:clamp((ev.clientY-r.top)/r.height,0,1)}]});paint();
+      });
+      maskSec.append(hint('Click to draw polygon vertices. Three or more points close the shape.'),grid,
+        el('div',{class:'btn-row'},el('button',{class:'btn small',onclick:()=>{setMask({points:read().slice(0,-1)});paint();}},'Undo point'),
+        el('button',{class:'btn small',onclick:()=>{setMask({points:[]});paint();}},'Clear polygon')));paint();
+    }
     maskSec.append(
       slider({ label: 'Width', min: 0.05, max: 1.2, value: mk.w, fmt: pct, def: 0.8, onInput: (v) => setMask({ w: v }) }),
       slider({ label: 'Height', min: 0.05, max: 1.2, value: mk.h, fmt: pct, def: 0.8, onInput: (v) => setMask({ h: v }) }),

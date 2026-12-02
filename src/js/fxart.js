@@ -16,6 +16,14 @@ export function drawMaskShape(g, w, h, mask) {
   const rh = (m.h * h) / 2;
   g.beginPath();
   if (m.shape === 'ellipse') g.ellipse(cx, cy, Math.max(1, rw), Math.max(1, rh), 0, 0, Math.PI * 2);
+  else if (m.shape === 'polygon' || m.shape === 'diamond' || m.shape === 'star') {
+    let pts=m.points;
+    if(m.shape==='diamond')pts=[{x:.5,y:0},{x:1,y:.5},{x:.5,y:1},{x:0,y:.5}];
+    if(m.shape==='star')pts=Array.from({length:10},(_,j)=>{const a=-Math.PI/2+j*Math.PI/5,r=j%2?.22:.5;return{x:.5+Math.cos(a)*r,y:.5+Math.sin(a)*r};});
+    if(!Array.isArray(pts)||pts.length<3)pts=[{x:.5,y:0},{x:1,y:1},{x:0,y:1}];
+    pts.slice(0,64).forEach((p,j)=>{const x=cx+(p.x-.5)*rw*2,y=cy+(p.y-.5)*rh*2;if(j===0)g.moveTo(x,y);else g.lineTo(x,y);});
+    g.closePath();
+  }
   else if (m.shape === 'round') {
     const r = Math.min(rw, rh) * 0.35;
     g.roundRect(cx - rw, cy - rh, rw * 2, rh * 2, r);

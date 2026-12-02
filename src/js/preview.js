@@ -104,9 +104,10 @@ export class Preview {
     this.stage.style.width = `${Math.floor(w)}px`;
     this.stage.style.height = `${Math.floor(h)}px`;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const full = frameSize(store.project.aspect, 1080);
-    let W = Math.min(Math.round(w * dpr), full.W);
-    let H = Math.round(W / ar);
+    const quality=Number(localStorage.getItem('snowcut.previewShort'))||1080;
+    const full = frameSize(store.project.aspect, [360,540,720,1080].includes(quality)?quality:1080);
+    let W = Math.max(2,Math.min(Math.round(w*dpr),full.W,Math.round(full.H*ar)));
+    let H = Math.max(2,Math.round(W/ar));
     W -= W % 2;
     H -= H % 2;
     if (W !== this.W || H !== this.H) {

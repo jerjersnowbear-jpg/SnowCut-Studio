@@ -533,6 +533,17 @@ async function insertStill(clipId, atLocal, dur = 2, splitFirst = true) {
   store.select({ track: 'film', id: sc.id });
   return sc;
 }
+async function freezeOverlayAction(id){
+  const c=store.findItem('overlay',id),m=c&&store.mediaById(c.mediaId);
+  if(!m||c.kind!=='video')return;
+  const local=clamp(preview.time-c.start,0,Math.max(0,ovDur(c)-0.04)),at=c.start+local;
+  const source=Math.max(0,Math.min(c.out-0.02,c.in+local*(c.speed||1)));
+  const file=await window.snow.freezeFrame(m.path,source);
+  const [still]=await library.importPaths([file]);
+  if(!still)throw Error('Could not import freeze frame');
+  const x=makeOverlay(still,at,c.mode);Object.assign(x,{dur:2,fit:c.fit,frame:JSON.parse(JSON.stringify(c.frame||{})),pip:JSON.parse(JSON.stringify(c.pip||{})),color:JSON.parse(JSON.stringify(c.color||{})),opacity:c.opacity??1,fadeIn:0,fadeOut:0});
+  store.update(p=>p.overlay.push(x));store.select({track:'overlay',id:x.id});toast('Freeze frame layer added (2 seconds)','ok');
+}
 async function freezeFrameAction(clipId) {
   const it = filmTiming(store.project.film).items.find((x) => x.clip.id === clipId);
   if (!it) return;
@@ -902,6 +913,7 @@ const actions = {
         const x=makeOverlay(m,it.start,'full');Object.assign(x,{in:c.in,out:c.out,dur:c.dur,speed:c.speed||1,fit:c.fit,frame:JSON.parse(JSON.stringify(c.frame||{})),color:JSON.parse(JSON.stringify(c.color||{})),fadeIn:0,fadeOut:0,volume:0});
         store.update(p=>p.overlay.push(x));store.select({track:'overlay',id:x.id});
       }},
+      sel?.track==='overlay' && !multi && store.selected()?.kind==='video' && {label:'Freeze frame as new layer',run:()=>freezeOverlayAction(sel.id).catch(e=>toast(e.message,'error'))},
       sel?.track==='overlay' && !multi && store.selected()?.kind==='video' && {label:'Reverse film layer',run:()=>reverseClipAction(sel.id,'overlay').catch(e=>toast(e.message,'error'))},
       sel?.track === 'film' && !multi && { label: 'Auto reframe', icon: 'wand', run: () => reframeClip(sel.id) },
       sel && !multi && ['overlay','titles','blur','voice','music','sfx'].includes(sel.track) && {label:'Move start to nearest music beat',run:()=>{
@@ -933,6 +945,8 @@ const actions = {
       sound && { label: 'Add as Voice', icon: 'mic', run: () => library.addToAudio(m, 'voice'), disabled: !ready },
       '-',
       { label: 'Show in folder', icon: 'folder', run: () => window.snow.showInFolder(m.path) },
+      ready && m.kind==='video' && {label:'Generate 720p editing proxy',run:()=>library.optimize(m)},
+      ready && m.proxy && {label:'Use original for preview',run:()=>{delete m.proxy;preview.releaseAll();store.emit({kind:'media'});}},
       m.offline && { label: 'Find file...', icon: 'open', run: () => library.relink(m) },
       m.status === 'error' && { label: 'Retry media import', run: () => library.retry(m) },
       m.status === 'error' && { label: 'Show import error', run: () => toast(m.error || 'Unknown media error', 'error', 10000) },
@@ -986,6 +1000,7 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
     { label: 'YouTube chapters...', icon: 'flag', run: actions.chapters },
     { label: 'Publish to YouTube or Facebook...', icon: 'upload', run: actions.publish },
     '-',
+    ...[360,540,720,1080].map(n=>({label:'Preview resolution: '+n+'p',icon:Number(localStorage.getItem('snowcut.previewShort')||1080)===n?'check':'',run:()=>{localStorage.setItem('snowcut.previewShort',String(n));preview.layout();preview.invalidate();toast('Preview quality updated; export quality unchanged.','ok');}})),
     { label: 'Help and shortcuts', icon: 'help', key: '?', run: showHelp },
   ]);
 });

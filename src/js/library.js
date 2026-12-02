@@ -139,6 +139,16 @@ export class Library {
     return added;
   }
 
+  async optimize(m) {
+    if(m.kind!=='video'||m.status!=='ready')return;
+    const old=m.proxy;m.status='optimizing';m.progress=0;store.emit({kind:'media'});
+    try {
+      const path=await window.snow.makeProxy(m.path);
+      if(!(await canPlay(path,m.kind)))throw Error('Proxy could not be decoded');
+      m.proxy=path;toast('720p preview proxy ready. Export still uses your original.','ok');
+    }catch(e){m.proxy=old;toast('Proxy creation failed: '+e.message,'error');}
+    finally{m.status='ready';store.emit({kind:'media'});this.actions.mediaChanged?.();}
+  }
   async retry(m) {
     m.status = 'loading';
     m.offline = false;
