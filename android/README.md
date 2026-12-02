@@ -30,3 +30,9 @@ CI workflow on the android branch uploads a signed debug APK and SHA256 after co
 - Title animations: fade, rise, typewriter (Unicode code points).
 - Rendered local video/audio review without saving to gallery. Still not a real-time timeline playback engine.
 - Responsive preview height. Existing 60-second/16-layer/720p workload cap remains.
+
+## 4.2.2 changes
+- Horizontal zoomable multitrack timeline, drag-to-move, edge trims, playhead seeking, long-press editing and duplication.
+- Best-effort silent draft playback using frame decoding; full audio/video review still uses rendered review. No claim of real-time performance.
+- 100,000 seeded randomized trim/move invariants in JUnit plus three focused tests. Unknown legacy source duration and still layers are conservatively restricted to shortening on the right edge until edited explicitly.
+- Device testing remains required; no change to 720p/60s/16-layer caps.
