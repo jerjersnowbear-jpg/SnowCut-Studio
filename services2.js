@@ -17,7 +17,7 @@ function init(c) {
 }
 const userDir = (...p) => path.join(ctx.app.getPath('userData'), ...p);
 const ff = (args, opts) => base.runProc(ctx.FFMPEG, args, opts);
-const doFetch = (...a) => (ctx.fetch || globalThis.fetch)(...a);
+const doFetch=(...a)=>{if(ctx?.offlineOnly)throw Error('Cloud requests disabled in SnowCut Offline.');return (ctx.fetch||globalThis.fetch)(...a);};
 
 async function hashFile(file, extra = '') {
   const st = await fsp.stat(file);
@@ -343,6 +343,7 @@ async function importFont(file) {
 
 // ------------------------------------------------------------------ translation (DeepL)
 async function deeplTranslate(texts, target, source = null) {
+  if(ctx?.offlineOnly)throw Error('Cloud translation disabled. Use offline English captions.');
   const key = await base.getSecret('deepl');
   if (!key) throw new Error('Add your DeepL API key first (free at deepl.com/pro-api).');
   const host = key.trim().endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com';
@@ -375,6 +376,7 @@ const SCOPES = 'https://www.googleapis.com/auth/youtube.upload https://www.googl
 const b64url = (buf) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 async function ytStatus() {
+  if(ctx?.offlineOnly)return {connected:false,hasClient:false,offline:true};
   const refresh = await base.getSecret('youtube_refresh');
   const client = await base.getSecret('youtube_client');
   let channel = null;
@@ -386,6 +388,7 @@ async function ytStatus() {
 
 /** Sign in with Google (desktop OAuth with PKCE and a loopback redirect). */
 async function ytConnect({ clientId, clientSecret } = {}) {
+  if(ctx?.offlineOnly)throw Error('Online publishing disabled.');
   if (clientId) await base.setSecret('youtube_client', JSON.stringify({ clientId: clientId.trim(), clientSecret: (clientSecret || '').trim() }));
   const client = JSON.parse((await base.getSecret('youtube_client')) || 'null');
   if (!client?.clientId) throw new Error('Add your Google OAuth client ID first.');
@@ -480,6 +483,7 @@ async function api(method, url, body, headers = {}) {
  * thumbnail. Resumable upload in 8 MB pieces with progress.
  */
 async function ytUpload(opts, progress = () => {}) {
+  if(ctx?.offlineOnly)throw Error('Online publishing disabled.');
   const { file, title, description = '', tags = [], privacy = 'private', madeForKids = false, categoryId = '22', captions = [], thumbnail = null } = opts;
   const size = (await fsp.stat(file)).size;
   const meta = {

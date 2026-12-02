@@ -47,7 +47,7 @@ Every push to `main` also builds the installer; you can grab it from the **Actio
 - **AI voice cleanup** with the RNNoise speech model, previewable before export.
 - **Volume curves**: click the line on an audio clip to add points.
 - **Cut to the beat**: SnowCut finds the tempo and snaps your cuts to it.
-- **Voiceover from text**: Piper neural voices (free, offline), Windows voices, or ElevenLabs with your API key.
+- **Voiceover from text**: Piper neural voices (offline after setup) and installed Windows voices.
 - Live level meters.
 
 **Smart editing (new in 3.0)**
@@ -73,12 +73,12 @@ Every push to `main` also builds the installer; you can grab it from the **Actio
 
 **Share (new in 3.0)**
 - **YouTube chapters** from your named markers, and a **thumbnail maker**.
-- **Publish to YouTube** with title, description, tags, privacy, captions and thumbnail (uses your own Google API client, see the Publish window). Facebook: copies your text and opens Facebook.
+- **Prepare delivery files** locally for manual upload.
 - **Export several shapes at once** (for example 16:9 for YouTube and 9:16 for Shorts), each reframed automatically.
-- **Caption languages**: burn in or save as separate `.srt` files, translate with DeepL (your free key), or make English captions from speech in other languages offline.
+- **Caption languages**: burn in or save as separate `.srt` files, make English captions from speech in other languages offline.
 - **Brand kit**: logo, fonts (including your own .ttf/.otf), colors, intro and outro, applied to any project in one click.
 
-The speech engine and voices download once, the first time you use them (from GitHub and Hugging Face).
+Install speech engines and voices explicitly in Menu > Install offline models, or copy existing engine files.
 
 ## Keyboard shortcuts
 
@@ -148,4 +148,8 @@ SnowCut 3.6 includes 52 project templates, with 48 new originals across eight ca
 
 ## Text-to-speech studio
 
-Use the Voiceover tab or menu > Text-to-speech studio. Seven built-in Piper voice profiles select existing local English models and a suggested pace: cinematic, documentary, energetic, friendly, warm, conversational and elegant. Preview samples before generating full audio. Each take is placed at the playhead position captured at generation start. Windows installed voices and optional ElevenLabs are also supported. Local models need a first-use download; ElevenLabs sends text to its service and may consume credits. These profiles adjust voice and rate, not synthetic emotion. Generated files, including samples, remain in Videos/SnowCut/Voiceovers.
+Use the Voiceover tab or menu > Text-to-speech studio. Seven built-in Piper voice profiles select existing local English models and a suggested pace: cinematic, documentary, energetic, friendly, warm, conversational and elegant. Preview samples before generating full audio. Each take is placed at the playhead position captured at generation start. Installed Windows voices are also supported. Cloud voice services are disabled. These profiles adjust voice and rate, not synthetic emotion. Generated files, including samples, remain in Videos/SnowCut/Voiceovers.
+
+## Offline edition (3.8)
+
+No accounts, API keys, paid tokens or cloud AI. Explicit free model setup is separate from inference. See [OFFLINE.md](OFFLINE.md) and [LOCAL-AI.md](LOCAL-AI.md). Standard installer does not bundle all weights.

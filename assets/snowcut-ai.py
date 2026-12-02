@@ -5,6 +5,19 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import os
+import socket
+
+def offline_only():
+    os.environ['HF_HUB_OFFLINE'] = '1'
+    os.environ['TRANSFORMERS_OFFLINE'] = '1'
+    os.environ['HF_HUB_DISABLE_TELEMETRY'] = '1'
+    def blocked(*args, **kwargs):
+        raise RuntimeError('Offline inference: missing model or attempted network access. Install the model separately.')
+    socket.create_connection = blocked
+    socket.socket.connect = blocked
+    socket.socket.connect_ex = blocked
+    socket.getaddrinfo = blocked
 
 def ff(binary, args):
     subprocess.run([binary, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *args], check=True)
@@ -12,6 +25,9 @@ def ff(binary, args):
 def cutout(args):
     from PIL import Image, ImageOps
     from rembg import remove, new_session
+    cache = pathlib.Path(os.environ.get('U2NET_HOME', str(pathlib.Path.home() / '.u2net'))).expanduser()
+    if not (cache / 'u2netp.onnx').is_file():
+        raise RuntimeError('Missing u2netp.onnx. See LOCAL-AI.md for offline model preparation.')
     session = new_session("u2netp", providers=["CPUExecutionProvider"])
     src, out = pathlib.Path(args.input), pathlib.Path(args.output)
     if args.kind == "image":
@@ -43,8 +59,8 @@ def stems(args):
     # Feed a conventional WAV to Demucs; use bundled FFmpeg for source decoding.
     audio = out / "source.wav"
     ff(args.ffmpeg, ["-i", str(src), "-vn", "-ar", "44100", "-ac", "2", str(audio)])
-    subprocess.run([sys.executable, "-m", "demucs", "-d", "cpu", "-n", "htdemucs",
-                    "-o", str(out), str(audio)], check=True)
+    from demucs.separate import main as separate
+    separate(['-d', 'cpu', '-n', 'htdemucs', '-o', str(out), str(audio)])
     audio.unlink(missing_ok=True)
     folder = out / "htdemucs" / "source"
     for name in ("vocals", "drums", "bass", "other"):
@@ -68,4 +84,5 @@ def main():
         stems(args)
 
 if __name__ == "__main__":
+    offline_only()
     main()

@@ -11,6 +11,8 @@ const { buildPlan, encoderArgs } = require('./shared/render-plan');
 const services = require('./services');
 const services2 = require('./services2');
 const { createAiRunner } = require('./local-ai');
+const {localProtocol,modelHost,modelSource}=require('./offline-policy');
+let modelSetupActive=false;
 
 // Resolve and execute the actual platform binary, not an ASAR virtual path.
 // Portable distributions may be unpacked under a different temporary directory.
@@ -429,10 +431,7 @@ function createWindow() {
     win.show();
   });
   win.loadURL(`${SCHEME}://app/index.html`);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
+  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(`${SCHEME}://app/`)) e.preventDefault();
   });
@@ -478,8 +477,12 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
-    services.init({ app, net, safeStorage, FFMPEG, ASSETS });
-    services2.init({ app, net, safeStorage, FFMPEG, ASSETS, fetch: (...a) => net.fetch(...a), openExternal: (u) => shell.openExternal(u) });
+    session.defaultSession.webRequest.onBeforeRequest({urls:['<all_urls>']},(d,cb)=>cb({cancel:!localProtocol(d.url)}));
+    const setupSession=session.fromPartition('snowcut-model-setup',{cache:false});
+    setupSession.webRequest.onBeforeRequest({urls:['<all_urls>']},(d,cb)=>cb({cancel:!modelSetupActive||!modelHost(d.url)||d.method!=='GET'}));
+    const denyNetwork=()=>{throw Error('Cloud requests disabled in SnowCut Offline.');};
+    services.init({app,net:{fetch:denyNetwork},safeStorage,FFMPEG,ASSETS,offlineOnly:true,modelFetch:(url,opts)=>{if(!modelSetupActive||!modelSource(url))throw Error('Model download not authorized.');return setupSession.fetch(url,{...opts,credentials:'omit'});}});
+    services2.init({app,net:{fetch:denyNetwork},safeStorage,FFMPEG,ASSETS,offlineOnly:true,fetch:denyNetwork,openExternal:denyNetwork});
     // Microphone for recording voiceovers (asked only when you press Record).
     session.defaultSession.setPermissionRequestHandler((_wc, perm, cb, details) => cb(perm === 'media' && !(details?.mediaTypes || []).includes('video')));
     session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media');
@@ -620,7 +623,7 @@ ipcMain.handle('cancel-export', () => {
   return true;
 });
 ipcMain.handle('show-in-folder', (_e, p) => shell.showItemInFolder(p));
-ipcMain.handle('open-path', (_e, p) => shell.openPath(p));
+ipcMain.handle('open-path',(_e,p)=>{if(typeof p!=='string'||!path.isAbsolute(p))throw Error('Choose a local file or folder.');return shell.openPath(p);});
 ipcMain.handle('set-dirty', (_e, d) => {
   dirty = !!d;
   return true;
@@ -644,10 +647,23 @@ ipcMain.handle('stabilize', (e, p) => services.stabilize(p, taskProgress(e, `sta
 ipcMain.handle('clean-audio', (e, p, level) => services.cleanAudio(p, level, taskProgress(e, `clean:${p}`)));
 ipcMain.handle('captions', (e, job, files, opts) => makeCaptions(e.sender, job, files, opts || {}));
 ipcMain.handle('whisper-status', (_e, model) => services.whisperStatus(model));
+ipcMain.handle('offline-model-status',()=>services.offlineModelStatus());
+ipcMain.handle('offline-model-folder',async()=>{const st=await services.offlineModelStatus();await fsp.mkdir(st.folder,{recursive:true});return shell.openPath(st.folder);});
+ipcMain.handle('offline-model-install',async(e,kind,id)=>{
+  if(modelSetupActive)throw Error('A model installation is already in progress.');
+  const st=await services.offlineModelStatus();
+  if(!['voice','speech'].includes(kind)||!(kind==='voice'?st.voices:st.speech).some(x=>x.id===id))throw Error('Unknown model.');
+  const approval=await dialog.showMessageBox(win,{type:'question',title:'Install offline model',message:'Download '+id+' for offline use?',detail:'One-time internet download. No API key, account, tokens or paid service. No media or script is sent.',buttons:['Cancel','Download free model'],defaultId:0,cancelId:0});
+  if(approval.response!==1)return null;
+  if(modelSetupActive)throw Error('A model installation is already in progress.');
+  modelSetupActive=true;
+  try{return await services.installOfflineModel(kind,id,taskProgress(e,'offline-setup'));}
+  finally{modelSetupActive=false;}
+});
 ipcMain.handle('tts-voices', (_e, engine) => services.listVoices(engine));
 ipcMain.handle('tts-speak', (e, opts) => services.speak(opts, taskProgress(e, 'tts')));
-ipcMain.handle('set-secret', (_e, name, value) => services.setSecret(name, value));
-ipcMain.handle('has-secret', async (_e, name) => !!(await services.getSecret(name)));
+ipcMain.handle('set-secret',()=>{throw Error('API credentials are not used in SnowCut Offline.');});
+ipcMain.handle('has-secret',()=>false);
 ipcMain.handle('platform', () => process.platform);
 ipcMain.handle('pick-image', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Choose a logo (PNG with transparency works best)', properties: ['openFile'], filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });

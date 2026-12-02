@@ -441,163 +441,21 @@ export async function thumbnailMaker({ modal, preview, logoImg }) {
 // ------------------------------------------------------------------ publish
 export const lastExport = { path: null };
 
-export async function publishDialog({ modal, preview, logoImg }) {
-  let status = await window.snow.ytStatus();
-  const caps = store.project.titles.filter((t) => t.caption);
-  const ch = chapterList();
-  const st = {
-    file: lastExport.path,
-    title: store.project.name,
-    description: '',
-    tags: '',
-    privacy: 'private',
-    kids: false,
-    chapters: ch.problems.length === 0,
-    captions: caps.length > 0,
-  };
-  const body = el('div', { class: 'publish' });
-  const render = (close) => {
-    body.replaceChildren();
-    if (!status.connected) {
-      const id = el('input', { class: 'field', placeholder: 'Client ID (ends in .apps.googleusercontent.com)' });
-      const secret = el('input', { class: 'field', placeholder: 'Client secret', type: 'password' });
-      body.append(
-        el('h4', {}, 'Connect your YouTube channel'),
-        el(
-          'ol',
-          { class: 'howto' },
-          el('li', {}, 'Go to console.cloud.google.com, create a project, and turn on "YouTube Data API v3".'),
-          el('li', {}, 'Under "OAuth consent screen", choose External and add your own Google account as a test user.'),
-          el('li', {}, 'Under "Credentials", create an OAuth client ID of type "Desktop app".'),
-          el('li', {}, 'Paste the client ID and secret here, press Connect, and sign in to Google in your browser.')
-        ),
-        el('p', { class: 'hint' }, 'This one-time setup keeps uploads between you and Google: SnowCut never sees your password. Until Google reviews your app, videos you upload this way may be locked to Private.'),
-        id,
-        el('div', { style: { height: '6px' } }),
-        secret,
-        el('div', { class: 'btn-row', style: { marginTop: '10px' } }, el('button', {
-          class: 'btn primary',
-          onclick: async (e) => {
-            e.currentTarget.disabled = true;
-            e.currentTarget.textContent = 'Waiting for Google sign-in...';
-            try {
-              await window.snow.ytConnect({ clientId: id.value || undefined, clientSecret: secret.value || undefined });
-              status = await window.snow.ytStatus();
-            } catch (err) {
-              toast(cleanErr(err), 'error', 6000);
-            }
-            render(close);
-          },
-        }, status.hasClient ? 'Connect (use saved client)' : 'Connect')),
-        facebookBox()
-      );
-      return;
-    }
-    const fileLabel = el('span', { class: 'file' }, st.file ? st.file.split(/[\\/]/).pop() : 'No video chosen');
-    const title = el('input', { class: 'field', value: st.title, maxlength: 100 });
-    title.oninput = () => (st.title = title.value);
-    const desc = el('textarea', { class: 'field', rows: 4, placeholder: 'Description' });
-    desc.value = st.description;
-    desc.oninput = () => (st.description = desc.value);
-    const tags = el('input', { class: 'field', value: st.tags, placeholder: 'Tags, separated by commas' });
-    tags.oninput = () => (st.tags = tags.value);
-    const pick = (opts, key) =>
-      el('div', { class: 'seg' }, ...opts.map(([v, n]) => el('button', { class: st[key] === v ? 'active' : '', onclick: (e) => {
-        st[key] = v;
-        for (const b of e.currentTarget.parentNode.children) b.classList.remove('active');
-        e.currentTarget.classList.add('active');
-      } }, n)));
-    const chk = (label, key, disabled = false) => {
-      const i = el('input', { type: 'checkbox', disabled });
-      i.checked = !!st[key];
-      i.onchange = () => (st[key] = i.checked);
-      return el('label', { class: 'check' }, i, el('span', {}, label));
-    };
-    const bar = el('div');
-    const prog = el('div', { class: 'progress' }, bar);
-    const pstat = el('p', { class: 'hint' });
-    body.append(
-      el('div', { class: 'yt-head' }, el('span', {}, 'Connected to ', el('b', {}, status.channel?.title || 'your channel')), el('button', { class: 'btn small ghost', onclick: async () => (await window.snow.ytDisconnect(), (status = await window.snow.ytStatus()), render(close)) }, 'Disconnect')),
-      el('div', { class: 'row two' }, el('label', {}, 'Video'), el('div', { class: 'filepick' }, fileLabel, el('button', { class: 'btn small', onclick: async () => {
-        const f = await window.snow.pickFile('Choose the exported video', ['mp4', 'mov', 'mkv']);
-        if (f) {
-          st.file = f;
-          fileLabel.textContent = f.split(/[\\/]/).pop();
-        }
-      } }, 'Choose...'))),
-      st.file ? null : el('p', { class: 'hint' }, 'Export your film first (it is picked automatically), or choose a file.'),
-      el('label', { class: 'lbl' }, 'Title'),
-      title,
-      el('label', { class: 'lbl' }, 'Description'),
-      desc,
-      tags,
-      el('div', { class: 'row two' }, el('label', {}, 'Who can see it'), pick([['private', 'Private'], ['unlisted', 'Unlisted'], ['public', 'Public']], 'privacy')),
-      el('div', { class: 'row two' }, el('label', {}, 'Made for kids?'), pick([[false, 'No'], [true, 'Yes']], 'kids')),
-      chk(`Add chapters to the description${ch.problems.length ? ' (needs 3+ named markers)' : ''}`, 'chapters', ch.problems.length > 0),
-      chk(caps.length ? `Upload captions (${caps.length} lines${Object.keys(caps[0]?.tr || {}).length ? ' plus translations' : ''})` : 'Upload captions (none yet)', 'captions', !caps.length),
-      el('p', { class: 'hint' }, thumbState.path ? 'Your thumbnail from the Thumbnail maker will be used.' : 'Tip: make a custom thumbnail first with the Thumbnail maker.'),
-      prog,
-      pstat,
-      el('div', { class: 'btn-row' }, el('button', {
-        class: 'btn primary',
-        html: `${icon('upload', 15)} Upload to YouTube`,
-        onclick: async (e) => {
-          if (!st.file) return toast('Choose the video to upload first.', 'error');
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          const off = window.snow.onTaskProgress((d) => {
-            if (d.task !== 'upload') return;
-            bar.style.width = `${Math.round((d.p || 0) * 100)}%`;
-            pstat.textContent = `${d.stage} ${Math.round((d.p || 0) * 100)}%`;
-          });
-          try {
-            const captions = [];
-            if (st.captions && caps.length) {
-              const srcLang = store.project.captions?.source || 'en';
-              captions.push({ path: await window.snow.tempText(`captions-${srcLang}.srt`, toSrt(caps)), language: srcLang, name: srcLang.toUpperCase() });
-              for (const lang of Object.keys(caps[0].tr || {})) {
-                const srt = toSrt(caps.map((t) => ({ ...t, text: t.tr?.[lang] ?? t.text })));
-                captions.push({ path: await window.snow.tempText(`captions-${lang}.srt`, srt), language: lang, name: lang.toUpperCase() });
-              }
-            }
-            const description = [st.description, st.chapters && !ch.problems.length ? `\n${ch.text}` : ''].filter(Boolean).join('\n');
-            const r = await window.snow.ytUpload({ file: st.file, title: st.title, description, tags: st.tags.split(',').map((x) => x.trim()).filter(Boolean), privacy: st.privacy, madeForKids: st.kids, captions, thumbnail: thumbState.path });
-            body.replaceChildren(
-              el('div', { class: 'done-icon', html: icon('check', 28) }),
-              el('p', { style: { textAlign: 'center' } }, 'Uploaded. YouTube is processing it now.'),
-              el('p', { style: { textAlign: 'center' } }, el('a', { href: r.url, target: '_blank' }, r.url)),
-              ...r.warnings.map((w) => el('div', { class: 'warn' }, w)),
-              el('div', { class: 'btn-row', style: { justifyContent: 'center' } }, el('button', { class: 'btn', onclick: () => window.open(r.studio) }, 'Open in YouTube Studio'), el('button', { class: 'btn', onclick: () => window.snow.copyText(r.url).then(() => toast('Link copied', 'ok')) }, 'Copy link'))
-            );
-          } catch (err) {
-            pstat.textContent = cleanErr(err);
-            btn.disabled = false;
-          } finally {
-            off();
-          }
-        },
-      })),
-      facebookBox()
-    );
-  };
-  const facebookBox = () =>
-    el(
-      'div',
-      { class: 'fb-box' },
-      el('h4', {}, 'Facebook'),
-      el('p', { class: 'hint' }, 'Facebook does not let apps post videos to personal profiles. SnowCut copies your title and description, shows the file, and opens Facebook so you can drop it in.'),
-      el('button', {
-        class: 'btn small',
-        onclick: async () => {
-          const ch2 = chapterList();
-          await window.snow.copyText([st.title, st.description, ch2.problems.length ? '' : ch2.text].filter(Boolean).join('\n\n'));
-          if (st.file) window.snow.showInFolder(st.file);
-          window.open('https://www.facebook.com/');
-          toast('Title and description copied. Paste them in Facebook.', 'ok', 6000);
-        },
-      }, 'Copy text and open Facebook')
-    );
-  await modal({ title: 'Publish', width: 560, body: (close) => (render(close), body) });
+export async function publishDialog({modal}){
+  const ch=chapterList(),caps=store.project.titles.filter(t=>t.caption);
+  const title=el('input',{class:'field',value:store.project.name,maxlength:100});
+  const desc=el('textarea',{class:'field',rows:5,placeholder:'Video description'});
+  const tags=el('input',{class:'field',placeholder:'Tags separated by commas'});
+  const content=()=>[title.value,desc.value,tags.value?'Tags: '+tags.value:'',ch.problems.length?'':ch.text].filter(Boolean).join('\n\n');
+  await modal({title:'Prepare delivery files (offline)',width:560,body:el('div',{class:'publish'},
+    el('p',{class:'hint'},'Save delivery files locally. SnowCut does not connect to publishing accounts. Upload manually later.'),
+    el('label',{},'Title'),title,el('label',{},'Description'),desc,tags,
+    el('div',{class:'btn-row wrap'},
+      el('button',{class:'btn',onclick:async()=>{await window.snow.copyText(content());toast('Metadata copied','ok');}},'Copy metadata'),
+      el('button',{class:'btn',onclick:()=>window.snow.saveText('video-description.txt',content(),'txt')},'Save metadata'),
+      lastExport.path?el('button',{class:'btn',onclick:()=>window.snow.showInFolder(lastExport.path)},'Show exported video'):null,
+      caps.length?el('button',{class:'btn',onclick:()=>window.snow.saveText('captions.srt',toSrt(caps),'srt')},'Save captions'):null),
+    ch.problems.length?el('p',{class:'hint'},'Add valid chapter markers to include chapters.'):el('pre',{},ch.text))});
 }
 
 // ------------------------------------------------------------------ brand kit

@@ -740,6 +740,29 @@ async function newProjectAction() {
   await startFresh(newProject());
 }
 
+async function offlineModelsDialog(){
+  let current;
+  try{current=await window.snow.offlineModelStatus();}catch(err){return toast(err.message,'error');}
+  let busy=false,unsubscribe;
+  try{
+    await modal({title:'Offline AI setup · No paid API keys',width:690,body:()=>{
+      const host=el('div'),status=el('p',{class:'hint',role:'status'});
+      const paint=()=>{
+        host.replaceChildren(el('p',{class:'hint'},'Install free models once or copy existing engine folders from another computer. Normal editing and AI never start a download.'),
+          ...[['speech','Speech recognition',current.speech],['voice','Natural narration',current.voices]].map(([kind,name,items])=>el('div',{class:'sec'},el('h4',{},name),...items.map(item=>el('div',{class:'row two'},el('span',{},(item.name||item.id)+(item.ready?' · Installed':item.mb?' · ~'+item.mb+' MB':' · Not installed')),
+          el('button',{class:'btn small',disabled:busy||item.ready,onclick:async()=>{
+            busy=true;status.textContent='Requesting installation approval…';paint();
+            try{const next=await window.snow.offlineModelInstall(kind,item.id);if(next){current=next;status.textContent='Installed. Ready for offline use.';}else status.textContent='Installation cancelled.';}
+            catch(err){status.textContent=String(err.message||err);}
+            finally{busy=false;paint();}
+          }},item.ready?'Ready':'Install'))))),
+          el('div',{class:'btn-row'},el('button',{class:'btn small',onclick:()=>window.snow.offlineModelFolder()},'Open local models folder'),el('button',{class:'btn small',disabled:busy,onclick:async()=>{try{current=await window.snow.offlineModelStatus();paint();}catch(err){status.textContent=err.message;}}},'Refresh')));
+      };
+      unsubscribe=window.snow.onTaskProgress(d=>{if(d.task==='offline-setup')status.textContent=d.stage+(d.p!=null?' '+Math.round(d.p*100)+'%':'');});
+      paint();return el('div',{},host,status);
+    }});
+  }finally{unsubscribe?.();}
+}
 async function templateDialog() {
   const catalog=TEMPLATES.map(t=>({t,meta:templateMeta(t)}));
   const pick=await modal({
@@ -879,7 +902,7 @@ function showHelp() {
 let aiRunning=false;
 async function localAiAction(action,m){
   if(aiRunning)return toast('Another local AI job is running.','error');
-  const message=action==='cutout'?'Local AI cutout uses rembg. For video it processes up to the first 30 seconds at 720p. The model may download on first use.':'Local Demucs separates vocals, drums, bass and other instruments. The model may download on first use.';
+  const message=action==='cutout'?'Local AI cutout uses rembg. For video it processes up to the first 30 seconds at 720p. The model must already be installed.':'Local Demucs separates vocals, drums, bass and other instruments. The model must already be installed.';
   if(!window.confirm(message+'\n\nThis uses optional Python packages installed on your PC. Your media is not uploaded. Continue?'))return;
   aiRunning=true;toast('Local AI processing. This may take time on CPU.','ok',6000);
   try{
@@ -900,6 +923,7 @@ async function localAiAction(action,m){
   finally{aiRunning=false;}
 }
 const actions = {
+  offlineModels:offlineModelsDialog,
   notice:msg=>toast(msg,'error'),
   time: () => preview.time,
   seek: (t) => preview.seek(t),
@@ -1042,6 +1066,7 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
   menu(r.left, r.bottom + 6, [
     { label: 'New project', icon: 'newdoc', run: newProjectAction },
     { label: 'New from template...', icon: 'sparkle', run: templateDialog },
+    {label:'Install offline models...',icon:'download',run:offlineModelsDialog},
     { label:'Text-to-speech studio',icon:'mic',run:()=>inspector.show('narration') },
     { label: 'Open...', icon: 'open', key: 'Ctrl+O', run: () => openProject() },
     '-',
@@ -1056,7 +1081,7 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
     { label: 'Brand kit...', icon: 'brand', run: actions.brandKit },
     { label: 'Thumbnail maker...', icon: 'photo', run: actions.thumbnail },
     { label: 'YouTube chapters...', icon: 'flag', run: actions.chapters },
-    { label: 'Publish to YouTube or Facebook...', icon: 'upload', run: actions.publish },
+    { label: 'Prepare delivery files (offline)...', icon: 'upload', run: actions.publish },
     '-',
     ...[360,540,720,1080].map(n=>({label:'Preview resolution: '+n+'p',icon:Number(localStorage.getItem('snowcut.previewShort')||1080)===n?'check':'',run:()=>{localStorage.setItem('snowcut.previewShort',String(n));preview.layout();preview.invalidate();toast('Preview quality updated; export quality unchanged.','ok');}})),
     {label:'Cancel local AI process',run:()=>window.snow.localAiCancel().then(ok=>toast(ok?'Local AI cancellation requested':'No local AI process running'))},
@@ -1080,7 +1105,7 @@ const undoBtn = tb('undo', '', 'Undo (Ctrl+Z)', () => store.undo());
 const redoBtn = tb('redo', '', 'Redo (Ctrl+Y)', () => store.redo());
 $('#editButtons').append(undoBtn, redoBtn, tb('help', '', 'Help and shortcuts', showHelp));
 $('#exportBtn').innerHTML = `${icon('export', 17)}<span>Export</span>`;
-$('#exportBtn').before(el('button', { class: 'btn ghost', id: 'publishBtn', title: 'Upload to YouTube, chapters, thumbnail', html: `${icon('upload', 17)}<span>Publish</span>`, onclick: () => actions.publish() }));
+$('#exportBtn').before(el('button', { class: 'btn ghost', id: 'publishBtn', title: 'Prepare local delivery files', html: `${icon('upload', 17)}<span>Delivery</span>`, onclick: () => actions.publish() }));
 $('#exportBtn').onclick = () => exporter.open();
 const nameInput = $('#projectName');
 nameInput.value = store.project.name;

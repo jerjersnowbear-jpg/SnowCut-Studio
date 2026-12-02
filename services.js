@@ -88,7 +88,8 @@ async function ffProgress(args, duration, onProgress, opts = {}) {
 // ---------------------------------------------------------------- downloads
 async function download(url, dest, onProgress) {
   await fsp.mkdir(path.dirname(dest), { recursive: true });
-  const res = await ctx.net.fetch(url, { redirect: 'follow' });
+  if(!ctx.modelFetch)throw Error('Offline model setup is not available.');
+  const res=await ctx.modelFetch(url,{redirect:'follow',credentials:'omit',method:'GET'});
   if (!res.ok) throw new Error(`Download failed (${res.status}) for ${url}`);
   const total = Number(res.headers.get('content-length')) || 0;
   const tmp = dest + '.part';
@@ -146,8 +147,10 @@ async function whisperStatus(model = 'base.en') {
   return { exe, model: (await exists(modelPath)) ? modelPath : null, modelMb: m.mb, supported: isWin || !!exe };
 }
 
-async function ensureWhisper(model, progress) {
+async function ensureWhisper(model, progress, setup=false) {
+  if(!Object.hasOwn(WHISPER_MODELS,model))throw Error('Unknown speech model.');
   let st = await whisperStatus(model);
+  if((!st.exe||!st.model)&&!setup)throw Error('Speech model not installed. Use Menu > Install offline models. No download was started.');
   if (!st.exe) {
     if (!isWin) throw new Error('Automatic captions need the Windows version of SnowCut.');
     progress({ stage: 'Downloading speech engine', p: 0 });
@@ -217,9 +220,12 @@ function piperVoiceUrl(id) {
   return `https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/${fam}/${code}/${name}/${quality}/${id}.onnx`;
 }
 
-async function ensurePiper(voice, progress) {
+async function ensurePiper(voice, progress, setup=false) {
+  if(!PIPER_VOICES.some(v=>v.id===voice))throw Error('Unknown local voice.');
   const dir = userDir('engines', 'piper');
   let exe = (await exists(dir)) ? await findFile(dir, isWin ? 'piper.exe' : 'piper') : null;
+  const model=userDir('engines','voices',voice+'.onnx');
+  if((!exe||!(await exists(model))||!(await exists(model+'.json')))&&!setup)throw Error('Voice model not installed. Use Menu > Install offline models or choose an installed Windows voice. No download was started.');
   if (!exe) {
     if (!isWin) throw new Error('Piper voices need the Windows version of SnowCut.');
     const zip = userDir('engines', 'piper.zip');
@@ -228,15 +234,26 @@ async function ensurePiper(voice, progress) {
     await fsp.rm(zip, { force: true });
     exe = await findFile(dir, 'piper.exe');
   }
-  const model = userDir('engines', 'voices', `${voice}.onnx`);
+  if (!(await exists(model+'.json'))) await download(piperVoiceUrl(voice)+'.json',model+'.json');
   if (!(await exists(model))) {
-    await download(piperVoiceUrl(voice) + '.json', model + '.json');
     await download(piperVoiceUrl(voice), model, (p) => progress({ stage: 'Downloading voice (about 60 MB, one time)', p }));
   }
   if (!exe) throw new Error('The voice engine could not be installed.');
   return { exe, model };
 }
 
+async function offlineModelStatus(){
+  const speech=await Promise.all(Object.keys(WHISPER_MODELS).map(async id=>{const st=await whisperStatus(id);return {id,ready:!!(st.exe&&st.model),mb:st.modelMb};}));
+  const dir=userDir('engines','piper'),exe=await exists(dir)?await findFile(dir,isWin?'piper.exe':'piper'):null;
+  const voices=await Promise.all(PIPER_VOICES.map(async v=>{const model=userDir('engines','voices',v.id+'.onnx');return {...v,ready:!!(exe&&await exists(model)&&await exists(model+'.json'))};}));
+  return {speech,voices,folder:userDir('engines')};
+}
+async function installOfflineModel(kind,id,progress=()=>{}){
+  if(kind==='speech'&&Object.hasOwn(WHISPER_MODELS,id))await ensureWhisper(id,progress,true);
+  else if(kind==='voice'&&PIPER_VOICES.some(v=>v.id===id))await ensurePiper(id,progress,true);
+  else throw Error('Unknown offline model.');
+  return offlineModelStatus();
+}
 function voiceDir() {
   return path.join(ctx.app.getPath('videos'), 'SnowCut', 'Voiceovers');
 }
@@ -245,6 +262,7 @@ function safeName(text) {
 }
 
 async function listVoices(engine) {
+  if(ctx?.offlineOnly && engine==='elevenlabs')throw Error('Cloud voices disabled in SnowCut Offline.');
   if (engine === 'piper') return PIPER_VOICES;
   if (engine === 'windows') {
     if (!isWin) return [];
@@ -287,6 +305,7 @@ function normalizeSpeech({engine,voice,text,rate=1}){
 }
 
 async function speak({ engine, voice, text, rate = 1 }, progress = () => {}) {
+  if(ctx?.offlineOnly && engine==='elevenlabs')throw Error('Cloud voices disabled in SnowCut Offline.');
   ({engine,voice,text,rate}=normalizeSpeech({engine,voice,text,rate}));
   const dir = voiceDir();
   await fsp.mkdir(dir, { recursive: true });
@@ -553,6 +572,8 @@ module.exports = {
   runProc,
   parseWhisper,
   whisperStatus,
+  offlineModelStatus,
+  installOfflineModel,
   transcribe,
   listVoices,
   normalizeSpeech,

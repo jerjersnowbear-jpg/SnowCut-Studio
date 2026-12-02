@@ -325,33 +325,15 @@ export function captionsExtras(insp) {
   const caps = p.titles.filter((t) => t.caption);
   if (!caps.length) return null;
   const langs = Object.keys(caps[0]?.tr || {});
-  const keyIn = el('input', { class: 'field', type: 'password', placeholder: 'DeepL API key (free at deepl.com/pro-api)' });
-  window.snow.hasSecret('deepl').then((h) => (keyIn.placeholder = h ? 'DeepL key saved (paste a new one to replace)' : keyIn.placeholder));
-  insp.trLang = insp.trLang || 'es';
   return sec(
     'Caption languages',
     row('In the video', seg([['burn', 'Burned in'], ['file', 'Separate file'], ['both', 'Both']], p.captions?.mode || 'burn', (id) => upd((pp) => (pp.captions = { ...(pp.captions || {}), mode: id }), 'capmode'))),
     hint('Burned in: always visible. Separate file: viewers can turn them on and off (an .srt is saved next to your video). Both: burned in, plus the .srt files.'),
     langs.length ? row('Show language', select([['', 'Original'], ...langs.map((l) => [l, LANGS.find((x) => x[0] === l)?.[1] || l])], p.captions?.lang || '', (v) => upd((pp) => (pp.captions = { ...(pp.captions || {}), lang: v }), 'caplang'))) : null,
     el('div', { style: { height: '6px' } }),
-    row('Translate to', select(LANGS, insp.trLang, (v) => (insp.trLang = v))),
-    el('div', { class: 'btn-row', style: { margin: '6px 0' } }, keyIn, el('button', { class: 'btn small', onclick: async () => (await window.snow.setSecret('deepl', keyIn.value.trim()), (keyIn.value = ''), toast('DeepL key saved (encrypted)', 'ok')) }, 'Save')),
-    el(
-      'div',
-      { class: 'btn-row wrap' },
-      busyBtn('Translate captions', 'globe', async () => {
-        const list = store.project.titles.filter((t) => t.caption);
-        const out = await window.snow.translate(list.map((t) => t.text), insp.trLang);
-        store.update((pp) => {
-          pp.titles.filter((t) => t.caption).forEach((t, i) => (t.tr = { ...(t.tr || {}), [insp.trLang]: out[i] }));
-        });
-        toast(`Translated ${out.length} captions`, 'ok');
-        insp.render();
-      }, 'btn small primary'),
-      busyBtn('English captions from any language (offline)', 'wand', () => insp.makeCaptions({ translate: true }))
-    ),
+    busyBtn('English captions from other languages (offline)', 'wand', () => insp.makeCaptions({ translate: true })),
     langs.length ? el('div', { class: 'btn-row wrap' }, ...langs.map((l) => el('button', { class: 'btn small', onclick: () => insp.exportSrt(l) }, `Save ${l} .srt`))) : null,
-    hint('DeepL translates into 30+ languages with your own free key. The offline option listens again and writes English captions for speech in other languages.')
+    hint('Whisper can translate supported speech into English offline using a multilingual model. Other target-language translation is not available in this edition. Existing translations remain available.')
   );
 }
 export function titleFontRow(t, getT) {

@@ -27,7 +27,7 @@ function createAiRunner({root,script,ffmpeg,kindOf,spawnImpl=spawn,python=python
           const p=/^PROGRESS ([0-9.]+)$/.exec(line.trim());if(p)onProgress?.(Math.max(0,Math.min(1,Number(p[1]))));}
       });
       proc.once('error',e=>reject(Error('Local AI Python could not start. Install Python 3.11 and the optional model packages. '+e.message)));
-      proc.once('close',(code,signal)=>code===0?resolve():reject(Error(signal?'Local AI job cancelled.':'Local AI processing failed. Install the optional model packages and check model download/network access.\n'+log)));
+      proc.once('close',(code,signal)=>code===0?resolve():reject(Error(signal?'Local AI job cancelled.':'Local AI processing failed. Install the optional packages and cached model weights separately (see LOCAL-AI.md). No cloud fallback.\n'+log)));
     });
   }
   async function run(action,file,onProgress) {

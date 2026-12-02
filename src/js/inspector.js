@@ -166,7 +166,7 @@ export class Inspector {
     this.tasks = new Map();
     this.refreshers = [];
     let lastRefresh = 0;
-    this.tts = { engine: localStorage.getItem('snowcut.tts') || 'piper', voice: localStorage.getItem('snowcut.ttsVoice') || '', rate: 1, text: '' };
+    this.tts = { engine: localStorage.getItem('snowcut.tts')==='windows'?'windows':'piper', voice: localStorage.getItem('snowcut.ttsVoice') || '', rate: 1, text: '' };
     this.cap = { include: 'voice', lang: 'en', model: 'base', style: null };
     for (const t of TABS) this.tabsEl.append(el('button', { 'data-tab': t.id, html: `${icon(t.icon, 15)}<span>${t.name}</span>`, onclick: () => this.show(t.id) }));
     this.refreshTiles = debounce(() => this.paintLookTiles(), 120);
@@ -422,7 +422,7 @@ export class Inspector {
           capCount ? el('button', { class: 'btn small danger', onclick: () => store.update((pp) => (pp.titles = pp.titles.filter((t) => !t.caption))) }, 'Remove') : null
         ),
         status('captions'),
-        hint('Runs on your PC, free and private. The first time it downloads the speech engine (about 150 MB for Standard, 470 MB for High). Captions land on the Titles track so you can fix any word.')
+        el('button',{class:'btn small',onclick:()=>this.actions.offlineModels?.()},'Install offline speech models'),hint('Runs locally after model installation. No account, tokens or network fallback.')
       )
     );
     const ce = captionsExtras(this);
@@ -568,10 +568,9 @@ export class Inspector {
     const profiles=[["Cinematic","en_US-hfc_male-medium",0.85,"Deep, measured delivery"],["Documentary","en_GB-alan-medium",0.96,"British narration"],["Energetic","en_US-ryan-high",1.13,"Clear, faster delivery"],["Friendly","en_US-amy-medium",1.03,"Bright delivery"],["Warm","en_US-lessac-medium",0.94,"Warm, relaxed delivery"],["Conversational","en_US-joe-medium",1,"Casual delivery"],["Elegant","en_GB-jenny_dioco-medium",0.92,"British narration"]];
     const voiceSel=el('select',{class:'field','aria-label':'Narration voice'});
     const engineSel=el('select',{class:'field','aria-label':'Voice engine'},...[
-      ['piper','Natural local voices (Piper)'],['windows','Installed Windows voices'],['elevenlabs','ElevenLabs (optional cloud)']
+      ['piper','Natural local voices (Piper)'],['windows','Installed Windows voices']
     ].map(([value,label])=>el('option',{value},label)));
     engineSel.value=s.engine;
-    const keyRow=el('div',{style:{display:s.engine==='elevenlabs'?'block':'none'}});
     const text=el('textarea',{class:'field',rows:7,placeholder:'Type or paste your narration here…','aria-label':'Narration script',maxlength:20000});
     text.value=s.text;
     const summary=el('p',{class:'hint',role:'status'});
@@ -602,13 +601,8 @@ export class Inspector {
       finally{if(token===request){loading=false;refresh();}}
     }
     voiceSel.addEventListener('change',()=>{s.voice=voiceSel.value;localStorage.setItem('snowcut.ttsVoice.'+s.engine,s.voice);refresh();});
-    function setEngine(engine){s.engine=engine;engineSel.value=engine;localStorage.setItem('snowcut.tts',engine);keyRow.style.display=engine==='elevenlabs'?'block':'none';player.pause();player.style.display='none';return loadVoices();}
+    function setEngine(engine){s.engine=engine;engineSel.value=engine;localStorage.setItem('snowcut.tts',engine);player.pause();player.style.display='none';return loadVoices();}
     engineSel.addEventListener('change',()=>setEngine(engineSel.value));
-    const keyInput=el('input',{class:'field',type:'password',placeholder:'ElevenLabs API key'});
-    window.snow.hasSecret('elevenlabs').then(has=>{if(has)keyInput.placeholder='Key saved; paste a replacement if needed';}).catch(()=>{});
-    keyRow.append(el('div',{class:'btn-row'},keyInput,el('button',{class:'btn small',onclick:async()=>{
-      try{await window.snow.setSecret('elevenlabs',keyInput.value.trim());keyInput.value='';await loadVoices();}catch(err){toast(cleanErr(err),'error');}
-    }},'Save key')),hint('Cloud requests send your script to ElevenLabs and may consume paid credits.'));
     text.addEventListener('input',()=>{s.text=text.value;refresh();});
     const speed=el('input',{type:'range',min:0.7,max:1.4,step:0.01,value:s.rate,'aria-label':'Narration speed'});
     const speedLabel=el('output',{},s.rate.toFixed(2)+'x');
@@ -622,7 +616,6 @@ export class Inspector {
       const script=previewOnly?(text.value.trim()||'Every great story begins with a single moment.').slice(0,180):text.value.trim();
       if(!script)return;
       if(!previewOnly&&trackLocked(store.project,'voice'))return toast('Unlock the Voice track first.','error');
-      if(s.engine==='elevenlabs'&&!window.confirm('Send this text to ElevenLabs? This may use paid credits.'))return;
       const target=store.project,at=this.preview.time;
       s.busy=true;player.pause();this.preview.pause();refresh();
       info.textContent=previewOnly?'Generating voice sample…':'Generating narration…';
@@ -641,11 +634,11 @@ export class Inspector {
     const go=el('button',{class:'btn small primary',onclick:()=>generate.call(this,false)},'Generate & add');
     wrap.append(hint('Pick a voice profile or choose a specific narrator. Each generated take is a separate editable audio clip.'),
       el('div',{class:'voice-profiles'},profileButtons),
-      el('div',{class:'row two'},el('label',{},'Engine'),engineSel),keyRow,
+      el('div',{class:'row two'},el('label',{},'Engine'),engineSel),
       el('div',{class:'row two'},el('label',{},'Voice'),voiceSel),text,summary,
       el('div',{class:'row'},el('label',{},'Speed'),speed,speedLabel),
       el('div',{class:'btn-row'},audition,go),player,info,status('tts'),
-      hint('Local voices download on first use, then work offline. Voice previews and full recordings are saved in your local Voiceovers folder. Profiles select a voice and speed, not an emotion model.'));
+      el('button',{class:'btn small',onclick:()=>this.actions.offlineModels?.()},'Install offline voices'),hint('No accounts, tokens or cloud voices. Install Piper models once or choose installed Windows voices. Audio stays on your PC.'));
     loadVoices();return wrap;
   }
 
