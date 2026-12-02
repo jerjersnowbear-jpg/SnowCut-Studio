@@ -1,0 +1,1102 @@
+import { store, newProject, filmTiming, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip } from './store.js';
+import { Preview } from './preview.js';
+import { Timeline } from './timeline.js';
+import { Library } from './library.js';
+import { Inspector } from './inspector.js';
+import { ExportDialog } from './exporter.js';
+import { TEMPLATES } from './templates.js';
+import { autoReframe } from './reframe.js';
+import { matchColor } from './looks.js';
+import { toSrt } from './captions.js';
+import { $, el, icon, fmtTime, toast, uid, isTyping, debounce, clamp } from './util.js';
+
+// Fonts must be ready before any title is drawn.
+await Promise.all(
+  ['300 12px Inter', '400 12px Inter', '500 12px Inter', '600 12px Inter', '700 12px Inter', '400 12px Cinzel', '700 12px Cinzel', '400 12px "Bebas Neue"', '400 12px "Playfair Display"', '700 12px "Playfair Display"', 'italic 400 12px "Playfair Display"'].map((f) =>
+    document.fonts.load(f).catch(() => null)
+  )
+);
+
+const preview = new Preview($('#stage'));
+let library;
+let timeline;
+let inspector;
+const cleanErr = (e) => String(e?.message || e).replace(/^Error invoking remote method '[\w-]+': (Error: )?/, '');
+
+// ------------------------------------------------------------------ modal helpers
+function modal({ title, body, buttons, width, cls }) {
+  return new Promise((resolve) => {
+    const host = $('#modalHost');
+    const close = (v) => {
+      host.replaceChildren();
+      resolve(v);
+    };
+    const m = el(
+      'div',
+      { class: `modal ${cls || ''}`, style: width ? { width: `${width}px` } : {} },
+      el('header', {}, el('h3', {}, title), el('button', { class: 'btn icon ghost', html: icon('x', 16), onclick: () => close(null) })),
+      el('div', { class: 'body' }, typeof body === 'function' ? body(close) : body),
+      buttons?.length ? el('footer', {}, ...buttons.map((b) => el('button', { class: `btn${b.primary ? ' primary' : ''}`, onclick: () => close(b.value) }, b.label))) : null
+    );
+    const veil = el('div', { class: 'modal-veil', onclick: (e) => e.target === veil && close(null) }, m);
+    host.replaceChildren(veil);
+  });
+}
+
+async function confirmDiscard() {
+  if (!store.dirty) return true;
+  const r = await modal({
+    title: 'Save your changes?',
+    body: el('p', {}, 'Your project has unsaved changes.'),
+    buttons: [
+      { label: 'Cancel', value: 'cancel' },
+      { label: "Don't save", value: 'discard' },
+      { label: 'Save', value: 'save', primary: true },
+    ],
+  });
+  if (r === 'save') return !!(await save());
+  return r === 'discard';
+}
+
+function menu(x, y, items) {
+  const host = $('#menuHost');
+  const m = el('div', { class: 'menu' });
+  for (const it of items) {
+    if (it === '-') {
+      m.append(el('hr'));
+      continue;
+    }
+    if (!it) continue;
+    m.append(
+      el(
+        'button',
+        {
+          onclick: () => {
+            host.replaceChildren();
+            it.run();
+          },
+          disabled: it.disabled,
+        },
+        el('span', { html: it.icon ? icon(it.icon, 15) : '' }),
+        it.label,
+        it.key ? el('kbd', {}, it.key) : null
+      )
+    );
+  }
+  host.replaceChildren(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`;
+  m.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
+  setTimeout(() => window.addEventListener('pointerdown', (e) => !m.contains(e.target) && host.replaceChildren(), { once: true }), 0);
+}
+
+async function prompt(title, value = '', placeholder = '') {
+  let input;
+  const r = await modal({
+    title,
+    body: () => {
+      input = el('input', { class: 'field', value, placeholder });
+      setTimeout(() => (input.focus(), input.select()), 30);
+      input.addEventListener('keydown', (e) => e.key === 'Enter' && $('#modalHost .btn.primary')?.click());
+      return input;
+    },
+    buttons: [
+      { label: 'Cancel', value: null },
+      { label: 'OK', value: 'ok', primary: true },
+    ],
+  });
+  return r === 'ok' ? input.value : null;
+}
+
+// ------------------------------------------------------------------ editing actions
+function split() {
+  const t = preview.time;
+  const p = store.project;
+  const sel = store.selection;
+  const done = (track, id) => {
+    store.select({ track, id });
+    toast('Split');
+  };
+  if (sel && ['voice', 'music'].includes(sel.track)) {
+    const c = store.findItem(sel.track, sel.id);
+    if (c && t > c.start + 0.1 && t < c.start + aDur(c) - 0.1) {
+      const nid = uid('a');
+      store.update((pr) => {
+        const a = pr[sel.track].find((x) => x.id === c.id);
+        const local = t - a.start;
+        const env = a.env || [];
+        const b = { ...a, id: nid, start: t, in: a.in + local, fadeIn: 0, env: env.filter((e) => e.t >= local).map((e) => ({ ...e, t: e.t - local })) };
+        a.out = a.in + local;
+        a.fadeOut = 0;
+        a.env = env.filter((e) => e.t <= local);
+        pr[sel.track].push(b);
+      });
+      return done(sel.track, nid);
+    }
+  }
+  if (sel && (sel.track === 'titles' || sel.track === 'overlay')) {
+    const c = store.findItem(sel.track, sel.id);
+    const d = sel.track === 'titles' ? c?.dur : c && ovDur(c);
+    if (c && t > c.start + 0.1 && t < c.start + d - 0.1) {
+      const nid = uid(sel.track === 'titles' ? 't' : 'o');
+      store.update((pr) => {
+        const a = pr[sel.track].find((x) => x.id === c.id);
+        const local = t - a.start;
+        const b = { ...JSON.parse(JSON.stringify(a)), id: nid, start: t };
+        if (sel.track === 'titles' || a.kind === 'image') {
+          b.dur = a.dur - local;
+          a.dur = local;
+        } else {
+          b.in = a.in + local;
+          a.out = a.in + local;
+        }
+        pr[sel.track].push(b);
+      });
+      return done(sel.track, nid);
+    }
+  }
+  const items = filmTiming(p.film).items;
+  let it = null;
+  if (sel && sel.track === 'film') it = items.find((x) => x.clip.id === sel.id && t > x.start && t < x.end);
+  if (!it) it = [...items].reverse().find((x) => t > x.start && t < x.end);
+  if (!it) return toast('Move the playhead over a clip to split it');
+  if (it.clip.ramp) return toast('Clips with a speed ramp cannot be split. Turn the ramp off first.');
+  const local = t - it.start;
+  if (local < 0.1 || local > it.dur - 0.1) return toast('Too close to the edge of the clip');
+  const nid = uid('c');
+  store.update((pr) => {
+    const a = pr.film.find((x) => x.id === it.clip.id);
+    const b = JSON.parse(JSON.stringify(a));
+    b.id = nid;
+    b.transition = { type: 'none', dur: a.transition?.dur || 1 };
+    if (a.kind === 'video') {
+      b.in = a.in + local * (a.speed || 1);
+      a.out = b.in;
+    } else {
+      b.dur = a.dur - local;
+      a.dur = local;
+    }
+    pr.film.splice(pr.film.indexOf(a) + 1, 0, b);
+  });
+  done('film', nid);
+}
+
+function deleteSelected() {
+  const sel = store.selection;
+  if (sel?.track === 'transition') {
+    store.update((p) => {
+      const c = p.film.find((x) => x.id === sel.id);
+      if (c) c.transition = { type: 'none', dur: c.transition?.dur || 1 };
+    });
+    return;
+  }
+  const all = store.selectedAll();
+  if (!all.length) return;
+  store.update((p) => {
+    for (const s of all) {
+      const i = p[s.track].findIndex((x) => x.id === s.id);
+      if (i >= 0) p[s.track].splice(i, 1);
+    }
+    if (p.film[0]) p.film[0].transition = { type: 'none', dur: 1 };
+  });
+  store.select(null);
+  preview.seek(Math.min(preview.time, filmTiming(store.project.film).total));
+}
+
+function duplicate() {
+  const sel = store.selection;
+  const c = store.selected();
+  if (!sel || !c || sel.track === 'transition' || sel.track === 'markers') return;
+  const copy = JSON.parse(JSON.stringify(c));
+  copy.id = uid(sel.track[0]);
+  store.update((p) => {
+    const list = p[sel.track];
+    if (sel.track === 'film') list.splice(list.indexOf(list.find((x) => x.id === c.id)) + 1, 0, copy);
+    else {
+      copy.start = c.start + (sel.track === 'titles' ? c.dur : sel.track === 'overlay' ? ovDur(c) : aDur(c));
+      list.push(copy);
+    }
+  });
+  store.select({ track: sel.track, id: copy.id });
+}
+
+function copySelection() {
+  const all = store.selectedAll().filter((s) => s.track !== 'markers');
+  if (!all.length) return;
+  const items = all.map((s) => ({ track: s.track, item: JSON.parse(JSON.stringify(store.findItem(s.track, s.id))) }));
+  const starts = items.filter((x) => x.track !== 'film').map((x) => x.item.start);
+  store.clipboard = { items, base: starts.length ? Math.min(...starts) : 0 };
+  toast(`Copied ${items.length} item(s)`);
+}
+function paste() {
+  const cb = store.clipboard;
+  if (!cb) return;
+  const t = preview.time;
+  const fresh = [];
+  store.update((p) => {
+    const items = filmTiming(p.film).items;
+    const under = items.find((it) => t >= it.start && t < it.end);
+    let at = under ? under.index + 1 : p.film.length;
+    for (const { track, item } of cb.items) {
+      const c = JSON.parse(JSON.stringify(item));
+      c.id = uid(track[0]);
+      if (track === 'film') p.film.splice(at++, 0, c);
+      else {
+        c.start = t + (item.start - cb.base);
+        p[track].push(c);
+      }
+      fresh.push({ track, id: c.id });
+    }
+  });
+  store.select(fresh[0]);
+  for (const f of fresh.slice(1)) store.multi.add(`${f.track}:${f.id}`);
+  store.emit({ kind: 'selection' });
+}
+
+function addMarker() {
+  const k = makeMarker(preview.time);
+  store.update((p) => p.markers.push(k));
+  toast('Marker added (double-click it to name it)');
+}
+async function renameMarker(id) {
+  const k = store.project.markers.find((x) => x.id === id);
+  if (!k) return;
+  const name = await prompt('Name this marker', k.label || '', 'For example: Big reveal');
+  if (name != null) store.update((p) => (p.markers.find((x) => x.id === id).label = name.trim()));
+}
+function jumpMarker(dir) {
+  const ts = [...store.project.markers.map((k) => k.t), 0, filmTiming(store.project.film).total].sort((a, b) => a - b);
+  const now = preview.time;
+  const next = dir > 0 ? ts.find((t) => t > now + 0.01) : [...ts].reverse().find((t) => t < now - 0.01);
+  if (next != null) preview.seek(next);
+}
+
+// ------------------------------------------------------------------ smart actions
+async function analyzeBeats(m) {
+  if (!m || m.beats || m.beatsPending) return;
+  m.beatsPending = true;
+  try {
+    const r = await window.snow.beats(m.path);
+    m.beats = r.beats;
+    m.bpm = r.bpm;
+    store.emit({ kind: 'media' });
+  } catch {
+    m.beats = null;
+  } finally {
+    m.beatsPending = false;
+  }
+}
+
+function cutToBeat(every = 1) {
+  const beats = timeline.beatTimes().sort((a, b) => a - b);
+  if (beats.length < 2) return toast('Add music with a clear beat first.', 'error');
+  const grid = beats.filter((_, i) => i % every === 0);
+  let changed = 0;
+  store.update((p) => {
+    for (let i = 0; i < p.film.length - 1; i++) {
+      const items = filmTiming(p.film).items;
+      const cut = items[i + 1].start;
+      const prevCut = items[i].start;
+      let best = null;
+      for (const b of grid) {
+        if (b - prevCut < 0.6) continue;
+        if (best === null || Math.abs(b - cut) < Math.abs(best - cut)) best = b;
+      }
+      if (best === null || Math.abs(best - cut) < 0.005) continue;
+      const c = p.film[i];
+      const delta = best - cut;
+      if (c.kind === 'video') {
+        const m = store.mediaById(c.mediaId);
+        const sp = c.ramp ? 1 : c.speed || 1;
+        const maxOut = m?.duration || c.out;
+        const want = c.out + delta * sp;
+        if (want > maxOut + 1e-3) continue;
+        c.out = Math.max(c.in + 0.2, want);
+      } else c.dur = Math.max(0.5, c.dur + delta);
+      changed++;
+    }
+  });
+  toast(changed ? `Moved ${changed} cut(s) onto the beat` : 'Your cuts already land on the beat', 'ok');
+}
+
+async function reframeClip(id, quiet = false) {
+  const track = store.findItem('film', id) ? 'film' : 'overlay';
+  const c = store.findItem(track, id);
+  if (!c || !c.mediaId) return;
+  const m = store.mediaById(c.mediaId);
+  if (!m || !m.width) return;
+  try {
+    const pos = await autoReframe(m, c, store.project.aspect);
+    store.update((p) => {
+      const it = p[track].find((x) => x.id === id);
+      if (it) it.frame = { ...(it.frame || { zoom: 1 }), x: pos.x, y: pos.y };
+    });
+    if (!quiet) toast('Reframed on the subject', 'ok');
+  } catch (e) {
+    if (!quiet) toast(cleanErr(e), 'error');
+  }
+}
+
+/** New film clips: in vertical/square projects, wide shots get reframed automatically. */
+function afterFilmAdd(id) {
+  const c = store.findItem('film', id);
+  const m = c && store.mediaById(c.mediaId);
+  if (!m || !m.width) return;
+  const { W, H } = frameSize(store.project.aspect);
+  if (Math.abs(m.width / m.height - W / H) > 0.15 && (c.fit || 'fill') === 'fill') reframeClip(id, true);
+}
+
+async function setAspect(aspect) {
+  if (aspect === store.project.aspect) return;
+  store.update((p) => {
+    p.aspect = aspect;
+    if (aspect !== '16:9') p.look.letterbox = 'none';
+  });
+  preview.layout();
+  preview.releaseAll();
+  const fill = store.project.film.filter((c) => (c.kind === 'video' || c.kind === 'image') && (c.fit || 'fill') === 'fill');
+  if (fill.length) {
+    toast(`Switched to ${ASPECTS[aspect].short}. Reframing ${fill.length} clip(s) on their subjects...`);
+    for (const c of fill) await reframeClip(c.id, true);
+    toast('Reframing done. Fine-tune any clip on the Clip tab.', 'ok');
+  }
+}
+
+async function matchColorAction(targetIds, refId) {
+  const ref = store.findItem('film', refId);
+  const rm = ref && store.mediaById(ref.mediaId);
+  if (!rm || !targetIds.length) return;
+  const say = (t) => document.querySelectorAll('[data-task="match"]').forEach((n) => (n.textContent = t));
+  try {
+    say('Reading the reference clip...');
+    const refStats = await window.snow.colorStats(rm.path, rm.kind, ref.in || 0, ref.out || 0);
+    const results = {};
+    let i = 0;
+    for (const id of targetIds) {
+      const c = store.findItem('film', id);
+      const m = c && store.mediaById(c.mediaId);
+      if (!m) continue;
+      say(`Matching ${++i} of ${targetIds.length}...`);
+      const st = await window.snow.colorStats(m.path, m.kind, c.in || 0, c.out || 0);
+      results[id] = matchColor(st, refStats, ref.color || {});
+    }
+    store.update((p) => {
+      for (const [id, color] of Object.entries(results)) {
+        const c = p.film.find((x) => x.id === id);
+        if (c) c.color = color;
+      }
+    });
+    say('');
+    toast(`Matched ${Object.keys(results).length} clip(s)`, 'ok');
+  } catch (e) {
+    say('');
+    toast(cleanErr(e), 'error');
+  }
+}
+
+async function stabilizeClip(id) {
+  const c = store.findItem('film', id);
+  const m = c && store.mediaById(c.mediaId);
+  if (!m || m.stab) return;
+  try {
+    m.stab = await window.snow.stabilize(m.path);
+    preview.releaseAll();
+    store.emit({ kind: 'media' });
+    toast(`${m.name} is stabilized`, 'ok');
+  } catch (e) {
+    toast(cleanErr(e), 'error');
+  }
+}
+
+const cleanVoices = debounce(async () => {
+  const lvl = store.project.audio.clean;
+  if (!lvl || lvl === 'off') return preview.releaseAll();
+  const todo = new Map();
+  for (const c of store.project.voice) {
+    const m = store.mediaById(c.mediaId);
+    if (m && !m.offline && !m.cleaned?.[lvl]) todo.set(m.id, m);
+  }
+  for (const m of todo.values()) {
+    try {
+      const out = await window.snow.cleanAudio(m.path, lvl);
+      m.cleaned = { ...(m.cleaned || {}), [lvl]: out };
+    } catch (e) {
+      toast(`Voice cleanup failed: ${cleanErr(e)}`, 'error');
+    }
+  }
+  if (todo.size) document.querySelectorAll('[data-task="clean"]').forEach((n) => (n.textContent = 'Cleaned voice ready'));
+  preview.releaseAll();
+}, 400);
+
+async function pickLogo() {
+  const p = await window.snow.pickImage();
+  if (!p) return;
+  const [m] = await library.importPaths([p]);
+  if (m) store.update((pp) => (pp.watermark.mediaId = m.id));
+}
+
+async function pickForSlot(slotId) {
+  const paths = await window.snow.pickMedia();
+  if (paths.length) await library.importPaths(paths.slice(0, 1), { slot: slotId });
+}
+
+async function addVoiceFile(file) {
+  const [m] = await library.importPaths([file]);
+  if (!m) return;
+  const clip = makeAudioClip(m, preview.time);
+  clip.fadeIn = 0.05;
+  clip.fadeOut = 0.2;
+  store.update((p) => p.voice.push(clip));
+  store.select({ track: 'voice', id: clip.id });
+  cleanVoices();
+}
+
+// ------------------------------------------------------------------ file ops
+async function save(saveAs = false) {
+  const path = await window.snow.saveProject(store.serialize(), store.filePath, saveAs);
+  if (!path) return null;
+  store.filePath = path;
+  store.setDirty(false);
+  localStorage.removeItem('snowcut.autosave');
+  toast('Project saved', 'ok');
+  return path;
+}
+
+async function loadSerialized(json, filePath) {
+  const data = JSON.parse(json);
+  if (!data || !data.project) throw new Error('This is not a SnowCut project file.');
+  const media = (data.media || []).map((m) => ({ ...m, status: 'loading' }));
+  preview.pause();
+  preview.releaseAll();
+  store.load(data.project, media, filePath);
+  preview.layout();
+  preview.seek(0);
+  timeline.fit();
+  $('#projectName').value = store.project.name;
+  refreshFormat();
+  let relinked = 0;
+  for (const m of media) {
+    let exists = await window.snow.fileExists(m.path);
+    if (!exists && m.rel && filePath) {
+      const p = await window.snow.resolveRel(filePath, m.rel);
+      if (p) {
+        m.path = p;
+        exists = true;
+        relinked++;
+      }
+    }
+    if (!exists) {
+      m.offline = true;
+      m.status = 'offline';
+      store.emit({ kind: 'media' });
+      continue;
+    }
+    library.prepare(m);
+  }
+  const missing = media.filter((m) => m.offline).length;
+  if (missing) toast(`${missing} file(s) could not be found. Use "Find file" in your media to relink.`, 'error', 6000);
+  else if (relinked) toast(`Found ${relinked} moved file(s) next to the project`, 'ok');
+  cleanVoices();
+  for (const c of store.project.film) if (c.stabilize) stabilizeClip(c.id);
+}
+
+async function openProject(path) {
+  if (!(await confirmDiscard())) return;
+  const r = await window.snow.openProject(path);
+  if (!r) return;
+  try {
+    await loadSerialized(r.json, r.path);
+    localStorage.removeItem('snowcut.autosave');
+  } catch (e) {
+    toast(e.message || 'Could not open this project', 'error');
+  }
+}
+
+async function startFresh(project) {
+  preview.pause();
+  preview.releaseAll();
+  store.load(project, [], null);
+  preview.layout();
+  preview.seek(0);
+  timeline.fit();
+  $('#projectName').value = store.project.name;
+  refreshFormat();
+  localStorage.removeItem('snowcut.autosave');
+}
+
+async function newProjectAction() {
+  if (!(await confirmDiscard())) return;
+  await startFresh(newProject());
+}
+
+async function templateDialog() {
+  if (!(await confirmDiscard())) return;
+  const pick = await modal({
+    title: 'Start from a template',
+    width: 760,
+    body: (close) =>
+      el(
+        'div',
+        { class: 'templates' },
+        ...TEMPLATES.map((t) => el('button', { class: 'tpl', onclick: () => close(t.id) }, el('div', { class: `tpl-art tpl-${t.id}` }, el('span', {}, ASPECTS[t.aspect].short)), el('b', {}, t.name), el('small', {}, t.desc))),
+        el('button', { class: 'tpl', onclick: () => close('blank') }, el('div', { class: 'tpl-art tpl-blank' }, el('span', {}, 'Any')), el('b', {}, 'Blank project'), el('small', {}, 'Start from nothing.'))
+      ),
+  });
+  if (!pick) return;
+  if (pick === 'blank') return startFresh(newProject());
+  const t = TEMPLATES.find((x) => x.id === pick);
+  await startFresh(t.build());
+  toast('Drop your clips onto the dashed slots, then change the text on the title cards.', 'ok', 6000);
+}
+
+async function collectProject() {
+  const files = new Set();
+  const used = new Set([...store.project.film, ...store.project.overlay, ...store.project.voice, ...store.project.music].map((c) => c.mediaId));
+  if (store.project.watermark.mediaId) used.add(store.project.watermark.mediaId);
+  for (const m of store.media) if (used.has(m.id) && !m.offline) files.add(m.path);
+  if (store.project.look.lutPath) files.add(store.project.look.lutPath);
+  if (!files.size) return toast('There is nothing to collect yet.');
+  toast('Choose a folder. SnowCut will copy your project and every file it uses into it.');
+  try {
+    const r = await window.snow.collect(store.project.name, [...files]);
+    if (!r) return;
+    for (const m of store.media) if (r.map[m.path]) m.path = r.map[m.path];
+    if (store.project.look.lutPath && r.map[store.project.look.lutPath]) store.update((p) => (p.look.lutPath = r.map[p.look.lutPath]), { history: false });
+    store.filePath = r.projectPath;
+    await window.snow.writeProject(r.projectPath, store.serialize());
+    store.setDirty(false);
+    preview.releaseAll();
+    toast(`Collected ${Object.keys(r.map).length} file(s) into ${r.folder}`, 'ok', 6000);
+    window.snow.showInFolder(r.projectPath);
+  } catch (e) {
+    toast(cleanErr(e), 'error');
+  }
+}
+
+async function exportSrt() {
+  const caps = store.project.titles.filter((t) => t.caption || t.style === 'caption' || t.style === 'shorts');
+  if (!caps.length) return toast('No captions yet. Create them on the Titles tab.');
+  const p = await window.snow.saveText(`${store.project.name} captions.srt`, toSrt(caps), 'srt');
+  if (p) toast('Captions saved', 'ok');
+}
+
+const autosave = debounce(() => {
+  if (!store.dirty) return;
+  try {
+    localStorage.setItem('snowcut.autosave', store.serialize());
+    localStorage.setItem('snowcut.autosave.path', store.filePath || '');
+  } catch {}
+}, 2500);
+
+// ------------------------------------------------------------------ help
+function showHelp() {
+  const keys = [
+    ['Space', 'Play / pause'],
+    ['J / K / L', 'Play backward / stop / play forward (press again to go faster)'],
+    ['S', 'Split at playhead'],
+    ['M', 'Add a marker'],
+    ['Ctrl + Left / Right', 'Jump to previous / next marker'],
+    ['Delete', 'Delete selected'],
+    ['Ctrl + click', 'Select several clips'],
+    ['Ctrl + C / Ctrl + V', 'Copy / paste at the playhead'],
+    ['Ctrl + D', 'Duplicate'],
+    ['Left / Right', 'Step one frame (Shift: 1 second)'],
+    ['Ctrl + Z / Ctrl + Y', 'Undo / redo'],
+    ['Ctrl + S', 'Save project'],
+    ['Ctrl + I', 'Import media'],
+    ['Ctrl + E', 'Export film'],
+    ['+ / -', 'Zoom timeline'],
+    ['F', 'Full screen preview'],
+  ];
+  modal({
+    title: 'How SnowCut works',
+    width: 640,
+    body: el(
+      'div',
+      {},
+      el(
+        'div',
+        { class: 'steps' },
+        el('div', {}, el('b', {}, '1'), el('div', {}, el('strong', {}, 'Start'), el('p', {}, 'Pick a shape (widescreen, vertical, square) at the top, or start from a template in the menu.'))),
+        el('div', {}, el('b', {}, '2'), el('div', {}, el('strong', {}, 'Arrange'), el('p', {}, 'Drag clips to the Film track. Drag edges to trim, click the dot between clips for a transition. Put B-roll or picture in picture on the Overlay track.'))),
+        el('div', {}, el('b', {}, '3'), el('div', {}, el('strong', {}, 'Make it cinematic'), el('p', {}, 'Pick a Look, add titles and captions, slow motion, motion on photos, voiceover from text, and cut to the beat of your music.'))),
+        el('div', {}, el('b', {}, '4'), el('div', {}, el('strong', {}, 'Export'), el('p', {}, 'Choose where it is going (YouTube, Shorts, PowerPoint...) and SnowCut sets the rest.')))
+      ),
+      el('h4', { style: { margin: '18px 0 10px', color: 'var(--muted)', fontSize: '11px', letterSpacing: '1.2px' } }, 'KEYBOARD SHORTCUTS'),
+      el('div', { class: 'kbd-list' }, ...keys.flatMap(([k, d]) => [el('div', {}, el('kbd', {}, k)), el('div', { style: { color: 'var(--muted)' } }, d)]))
+    ),
+    buttons: [{ label: 'Got it', value: true, primary: true }],
+  });
+}
+
+// ------------------------------------------------------------------ actions passed to modules
+const actions = {
+  time: () => preview.time,
+  seek: (t) => preview.seek(t),
+  split,
+  deleteSelected,
+  duplicate,
+  importFiles: (files, target) => library.importFiles(files, target),
+  pickInto: (track) => library.pick({ track, time: track === 'music' && !store.project.music.length ? 0 : preview.time }),
+  openProject,
+  showInspector: (tab) => inspector && inspector.tab !== tab && store.selection && inspector.show(tab),
+  focusTitleText: () =>
+    setTimeout(() => {
+      inspector.show('selected');
+      const t = $('#titleText');
+      if (t) {
+        t.focus();
+        t.select();
+      }
+    }, 30),
+  mediaChanged: () => preview.releaseAll(),
+  onZoom: (pps) => syncZoomSlider(pps),
+  analyzeBeats,
+  cutToBeat,
+  autoReframe: (id) => reframeClip(id),
+  afterFilmAdd,
+  matchColor: matchColorAction,
+  stabilize: stabilizeClip,
+  cleanVoices,
+  pickLogo,
+  pickForSlot,
+  addVoiceFile,
+  renameMarker,
+  setAspect,
+  markerMenu: (x, y, id) =>
+    menu(x, y, [
+      { label: 'Rename marker', icon: 'text', run: () => renameMarker(id) },
+      { label: 'Delete marker', icon: 'trash', run: () => store.update((p) => (p.markers = p.markers.filter((k) => k.id !== id))) },
+    ]),
+  contextMenu: (x, y) => {
+    const sel = store.selection;
+    const multi = store.selectedAll().length > 1;
+    menu(x, y, [
+      !multi && { label: 'Split at playhead', icon: 'scissors', key: 'S', run: split },
+      !multi && { label: 'Duplicate', icon: 'plus', key: 'Ctrl+D', run: duplicate, disabled: sel?.track === 'transition' },
+      { label: 'Copy', icon: 'save', key: 'Ctrl+C', run: copySelection },
+      sel?.track === 'film' && !multi && { label: 'Auto reframe', icon: 'wand', run: () => reframeClip(sel.id) },
+      sel?.track === 'film' && !multi && {
+        label: 'Jump to clip start',
+        icon: 'start',
+        run: () => {
+          const it = filmTiming(store.project.film).items.find((x) => x.clip.id === sel.id);
+          if (it) preview.seek(it.start);
+        },
+      },
+      '-',
+      { label: multi ? `Delete ${store.selectedAll().length} items` : 'Delete', icon: 'trash', key: 'Del', run: deleteSelected },
+    ]);
+  },
+  libraryMenu: (x, y, m) => {
+    const ready = m.status === 'ready';
+    const sound = m.kind !== 'image' && !(m.kind === 'video' && !m.hasAudio);
+    menu(x, y, [
+      m.kind !== 'audio' && { label: 'Add to Film', icon: 'film', run: () => library.addToFilm(m), disabled: !ready },
+      m.kind !== 'audio' && { label: 'Add as B-roll (overlay)', icon: 'photo', run: () => library.addToOverlay(m, 'full'), disabled: !ready },
+      m.kind !== 'audio' && { label: 'Add as picture in picture', icon: 'fit', run: () => library.addToOverlay(m, 'pip'), disabled: !ready },
+      m.kind === 'image' && { label: 'Use as logo / watermark', icon: 'sparkle', run: () => store.update((p) => (p.watermark.mediaId = m.id)), disabled: !ready },
+      sound && { label: 'Add as Music', icon: 'music', run: () => library.addToAudio(m, 'music'), disabled: !ready },
+      sound && { label: 'Add as Voice', icon: 'mic', run: () => library.addToAudio(m, 'voice'), disabled: !ready },
+      '-',
+      { label: 'Show in folder', icon: 'folder', run: () => window.snow.showInFolder(m.path) },
+      m.offline && { label: 'Find file...', icon: 'open', run: () => library.relink(m) },
+      { label: 'Remove from project', icon: 'trash', run: () => library.remove(m) },
+    ]);
+  },
+};
+
+library = new Library($('#library'), actions);
+timeline = new Timeline($('#timeline'), preview, actions);
+inspector = new Inspector($('#inspector'), preview, actions);
+const exporter = new ExportDialog($('#modalHost'), preview, { setAspect });
+
+// ------------------------------------------------------------------ top bar
+const tb = (iconName, label, title, onclick) => el('button', { class: `btn ${label ? '' : 'icon '}ghost`, title, html: `${icon(iconName, 17)}${label ? `<span>${label}</span>` : ''}`, onclick });
+const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, captions', (e) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  menu(r.left, r.bottom + 6, [
+    { label: 'New project', icon: 'newdoc', run: newProjectAction },
+    { label: 'New from template...', icon: 'sparkle', run: templateDialog },
+    { label: 'Open...', icon: 'open', key: 'Ctrl+O', run: () => openProject() },
+    '-',
+    { label: 'Save', icon: 'save', key: 'Ctrl+S', run: () => save() },
+    { label: 'Save as...', icon: 'save', key: 'Ctrl+Shift+S', run: () => save(true) },
+    { label: 'Collect project into one folder...', icon: 'folder', run: collectProject },
+    '-',
+    { label: 'Save captions as .srt...', icon: 'text', run: exportSrt },
+    { label: 'Help and shortcuts', icon: 'help', key: '?', run: showHelp },
+  ]);
+});
+$('#fileButtons').append(moreBtn, tb('newdoc', '', 'New project', newProjectAction), tb('open', '', 'Open project (Ctrl+O)', () => openProject()), tb('save', '', 'Save project (Ctrl+S)', () => save()));
+const formatBtn = el('button', { class: 'btn ghost format', title: 'Video shape: widescreen, vertical or square' });
+function refreshFormat() {
+  const a = ASPECTS[store.project.aspect];
+  const [w, h] = store.project.aspect.split(':').map(Number);
+  const k = 14 / Math.max(w, h);
+  formatBtn.innerHTML = `<i class="shape" style="width:${Math.round(w * k)}px;height:${Math.round(h * k)}px"></i><span>${a.short} ${store.project.aspect}</span>`;
+}
+formatBtn.onclick = (e) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  menu(r.left, r.bottom + 6, Object.entries(ASPECTS).map(([id, a]) => ({ label: a.name, icon: id === store.project.aspect ? 'check' : '', run: () => setAspect(id) })));
+};
+$('#projectName').after(formatBtn);
+const undoBtn = tb('undo', '', 'Undo (Ctrl+Z)', () => store.undo());
+const redoBtn = tb('redo', '', 'Redo (Ctrl+Y)', () => store.redo());
+$('#editButtons').append(undoBtn, redoBtn, tb('help', '', 'Help and shortcuts', showHelp));
+$('#exportBtn').innerHTML = `${icon('export', 17)}<span>Export</span>`;
+$('#exportBtn').onclick = () => exporter.open();
+const nameInput = $('#projectName');
+nameInput.value = store.project.name;
+nameInput.addEventListener('change', () => store.update((p) => (p.name = nameInput.value.trim() || 'My Film'), { source: 'name' }));
+nameInput.addEventListener('keydown', (e) => e.key === 'Enter' && nameInput.blur());
+
+// ------------------------------------------------------------------ transport
+const playBtn = el('button', { class: 'play', title: 'Play (Space)', html: icon('play', 20), onclick: () => preview.toggle() });
+$('#transportButtons').append(
+  el('button', { class: 'btn icon ghost', title: 'Go to start (Home)', html: icon('start', 17), onclick: () => preview.seek(0) }),
+  el('button', { class: 'btn icon ghost', title: 'Back 5 seconds', html: icon('back', 17), onclick: () => preview.seek(preview.time - 5) }),
+  playBtn,
+  el('button', { class: 'btn icon ghost', title: 'Forward 5 seconds', html: icon('fwd', 17), onclick: () => preview.seek(preview.time + 5) }),
+  el('button', { class: 'btn icon ghost', title: 'Go to end (End)', html: icon('end', 17), onclick: () => preview.seek(1e9) })
+);
+const meter = el('canvas', { class: 'meter', width: 120, height: 22, title: 'Audio levels (left and right). Red means too loud.' });
+const rateBadge = el('span', { class: 'rate' });
+const fullBtn = el('button', { class: 'btn small ghost', title: 'Full screen preview (F)', html: `${icon('fit', 15)} Full screen`, onclick: () => toggleFull() });
+$('#transportRight').append(rateBadge, meter, fullBtn);
+function drawMeter() {
+  const g = meter.getContext('2d');
+  const W = meter.width;
+  const lv = preview.levels;
+  g.clearRect(0, 0, W, meter.height);
+  const pos = (db) => clamp((db + 60) / 60, 0, 1) * W;
+  const bar = (rms, peak, y) => {
+    g.fillStyle = '#1d222b';
+    g.fillRect(0, y, W, 8);
+    const grad = g.createLinearGradient(0, 0, W, 0);
+    grad.addColorStop(0, '#3fbf7f');
+    grad.addColorStop(0.8, '#e6c17a');
+    grad.addColorStop(0.95, '#ff5a4e');
+    g.fillStyle = grad;
+    g.fillRect(0, y, pos(rms + 6), 8);
+    g.fillStyle = peak > -1 ? '#ff5a4e' : '#e8eaef';
+    g.fillRect(Math.max(0, pos(peak) - 2), y, 2, 8);
+  };
+  bar(lv.l, lv.pl, 2);
+  bar(lv.r, lv.pr, 12);
+  requestAnimationFrame(drawMeter);
+}
+requestAnimationFrame(drawMeter);
+function toggleFull() {
+  const host = $('#stageHost');
+  if (document.fullscreenElement) document.exitFullscreen();
+  else host.requestFullscreen?.().then(() => preview.layout());
+}
+document.addEventListener('fullscreenchange', () => setTimeout(() => preview.layout(), 50));
+$('#stageImport').onclick = () => library.pick({ track: 'film' });
+$('#stageTemplate').onclick = () => templateDialog();
+$('#stageEmpty .se-icon').innerHTML = icon('film', 44);
+
+const tcNow = $('#tcNow');
+const tcTotal = $('#tcTotal');
+preview.onTime((t, playing) => {
+  tcNow.textContent = fmtTime(t, store.project.fps, true);
+  playBtn.innerHTML = icon(playing ? 'pause' : 'play', 20);
+  playBtn.title = playing ? 'Pause (Space)' : 'Play (Space)';
+  rateBadge.textContent = playing && preview.rate !== 1 ? `${preview.rate}x` : '';
+});
+
+// ------------------------------------------------------------------ timeline toolbar
+const zoomSlider = el('input', { type: 'range', min: 0, max: 100, step: 0.5 });
+const ppsFromSlider = (v) => 2 * Math.pow(200, v / 100);
+const sliderFromPps = (pps) => (Math.log(pps / 2) / Math.log(200)) * 100;
+function syncZoomSlider(pps) {
+  zoomSlider.value = sliderFromPps(pps);
+  zoomSlider.style.setProperty('--p', `${zoomSlider.value}%`);
+}
+zoomSlider.addEventListener('input', () => {
+  timeline.setZoom(ppsFromSlider(parseFloat(zoomSlider.value)));
+  zoomSlider.style.setProperty('--p', `${zoomSlider.value}%`);
+});
+const snapBtn = el('button', { class: 'btn small ghost on', title: 'Snap to clip edges, markers, beats and the playhead', html: `${icon('magnet', 15)} Snap` });
+snapBtn.onclick = () => {
+  timeline.snap = !timeline.snap;
+  snapBtn.classList.toggle('on', timeline.snap);
+};
+$('#tlToolbar').append(
+  el('button', { class: 'btn small ghost', title: 'Split at playhead (S)', html: `${icon('scissors', 15)} Split`, onclick: split }),
+  el('button', { class: 'btn small ghost', title: 'Delete selected (Delete)', html: `${icon('trash', 15)} Delete`, onclick: deleteSelected }),
+  el('button', { class: 'btn small ghost', title: 'Add a marker at the playhead (M)', html: `${icon('flag', 15)} Marker`, onclick: addMarker }),
+  el('button', { class: 'btn small ghost', title: 'Add titles and captions', html: `${icon('text', 15)} Title`, onclick: () => inspector.show('titles') }),
+  el('button', { class: 'btn small ghost', title: 'Add music', html: `${icon('music', 15)} Music`, onclick: () => actions.pickInto('music') }),
+  el('button', { class: 'btn small ghost', title: 'Add a voice recording or make one from text', html: `${icon('mic', 15)} Voice`, onclick: () => inspector.show('audio') }),
+  snapBtn,
+  el('div', { class: 'sp' }),
+  el(
+    'div',
+    { class: 'zoom' },
+    el('button', { class: 'btn icon ghost', title: 'Zoom out (-)', html: icon('zoomout', 16), onclick: () => timeline.setZoom(timeline.pps / 1.4) }),
+    zoomSlider,
+    el('button', { class: 'btn icon ghost', title: 'Zoom in (+)', html: icon('zoomin', 16), onclick: () => timeline.setZoom(timeline.pps * 1.4) }),
+    el('button', { class: 'btn small ghost', title: 'Fit the whole film', onclick: () => timeline.fit() }, 'Fit')
+  )
+);
+syncZoomSlider(timeline.pps);
+
+const resizer = el('div', { class: 'resizer', title: 'Drag to resize' });
+$('#timeline').append(resizer);
+const savedH = parseInt(localStorage.getItem('snowcut.tlh') || '0', 10);
+if (savedH) document.documentElement.style.setProperty('--tl-h', `${savedH}px`);
+resizer.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  const move = (ev) => {
+    const h = clamp(innerHeight - ev.clientY, 240, innerHeight * 0.65);
+    document.documentElement.style.setProperty('--tl-h', `${h}px`);
+    localStorage.setItem('snowcut.tlh', String(Math.round(h)));
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', () => window.removeEventListener('pointermove', move), { once: true });
+});
+
+// ------------------------------------------------------------------ global state reactions
+let lastAspect = store.project.aspect;
+function refreshChrome() {
+  const p = store.project;
+  const total = filmTiming(p.film).total;
+  tcTotal.textContent = fmtTime(total);
+  undoBtn.disabled = !store.undoStack.length;
+  redoBtn.disabled = !store.redoStack.length;
+  $('#stageEmpty').classList.toggle('show', !p.film.length && !p.titles.length);
+  if (nameInput !== document.activeElement) nameInput.value = p.name;
+  if (p.aspect !== lastAspect) {
+    lastAspect = p.aspect;
+    refreshFormat();
+    preview.layout();
+  }
+  if (preview.time > total) preview.seek(total);
+  preview.invalidate();
+}
+store.on((e) => {
+  refreshChrome();
+  if (e.kind !== 'selection') autosave();
+});
+refreshFormat();
+refreshChrome();
+
+// ------------------------------------------------------------------ keyboard
+window.addEventListener('keydown', (e) => {
+  const ctrl = e.ctrlKey || e.metaKey;
+  const k = e.key.toLowerCase();
+  if (ctrl && k === 's') {
+    e.preventDefault();
+    save(e.shiftKey);
+    return;
+  }
+  if (ctrl && k === 'o') {
+    e.preventDefault();
+    openProject();
+    return;
+  }
+  if (ctrl && k === 'e') {
+    e.preventDefault();
+    exporter.open();
+    return;
+  }
+  if (ctrl && k === 'i') {
+    e.preventDefault();
+    library.pick();
+    return;
+  }
+  if (isTyping()) return;
+  if ($('#modalHost').children.length) {
+    if (e.key === 'Escape') $('#modalHost').replaceChildren();
+    return;
+  }
+  if (ctrl && k === 'z') {
+    e.preventDefault();
+    if (e.shiftKey) store.redo();
+    else store.undo();
+    return;
+  }
+  if (ctrl && k === 'y') {
+    e.preventDefault();
+    store.redo();
+    return;
+  }
+  if (ctrl && k === 'd') {
+    e.preventDefault();
+    duplicate();
+    return;
+  }
+  if (ctrl && k === 'c') {
+    e.preventDefault();
+    copySelection();
+    return;
+  }
+  if (ctrl && k === 'v') {
+    e.preventDefault();
+    paste();
+    return;
+  }
+  if (ctrl && k === 'a') {
+    e.preventDefault();
+    const track = store.selection?.track && !['transition', 'markers'].includes(store.selection.track) ? store.selection.track : 'film';
+    const list = store.project[track] || [];
+    if (list.length) {
+      store.select({ track, id: list[0].id });
+      for (const it of list.slice(1)) store.multi.add(`${track}:${it.id}`);
+      store.emit({ kind: 'selection' });
+    }
+    return;
+  }
+  if (ctrl && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault();
+    jumpMarker(e.key === 'ArrowRight' ? 1 : -1);
+    return;
+  }
+  if (ctrl) return;
+  switch (e.key) {
+    case ' ':
+      e.preventDefault();
+      preview.toggle();
+      break;
+    case 'j':
+    case 'J':
+      preview.shuttle(-1);
+      break;
+    case 'k':
+    case 'K':
+      preview.pause();
+      break;
+    case 'l':
+    case 'L':
+      preview.shuttle(1);
+      break;
+    case 's':
+    case 'S':
+      split();
+      break;
+    case 'm':
+    case 'M':
+      addMarker();
+      break;
+    case 'Delete':
+    case 'Backspace':
+      deleteSelected();
+      break;
+    case 'ArrowLeft':
+      e.preventDefault();
+      if (e.shiftKey) preview.seek(preview.time - 1);
+      else preview.step(-1);
+      break;
+    case 'ArrowRight':
+      e.preventDefault();
+      if (e.shiftKey) preview.seek(preview.time + 1);
+      else preview.step(1);
+      break;
+    case 'Home':
+      preview.seek(0);
+      break;
+    case 'End':
+      preview.seek(1e9);
+      break;
+    case '+':
+    case '=':
+      timeline.setZoom(timeline.pps * 1.4);
+      break;
+    case '-':
+    case '_':
+      timeline.setZoom(timeline.pps / 1.4);
+      break;
+    case 'f':
+    case 'F':
+      toggleFull();
+      break;
+    case 'Escape':
+      store.select(null);
+      break;
+    case '?':
+      showHelp();
+      break;
+  }
+});
+
+// ------------------------------------------------------------------ drag and drop from Explorer
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+window.addEventListener('dragenter', (e) => {
+  if (!hasFiles(e)) return;
+  dragDepth++;
+  document.body.classList.add('dragging-files');
+});
+window.addEventListener('dragleave', (e) => {
+  if (!hasFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) document.body.classList.remove('dragging-files');
+});
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove('dragging-files');
+  if (e.dataTransfer?.files?.length) {
+    const target = store.project.film.length ? null : { track: 'film', time: 0 };
+    library.importFiles([...e.dataTransfer.files], target);
+  }
+});
+for (const id of ['#library', '#timeline']) {
+  $(id).addEventListener('drop', () => {
+    dragDepth = 0;
+    document.body.classList.remove('dragging-files');
+  });
+}
+
+// ------------------------------------------------------------------ window lifecycle
+window.snow.onSaveAndClose(async () => {
+  const ok = await save();
+  if (ok) window.snow.closeNow();
+});
+window.snow.onOpenProjectFile((p) => openProject(p));
+
+const pending = await window.snow.pendingOpen();
+if (pending) {
+  try {
+    const r = await window.snow.openProject(pending);
+    if (r) await loadSerialized(r.json, r.path);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+} else {
+  const saved = localStorage.getItem('snowcut.autosave');
+  if (saved) {
+    const banner = el(
+      'div',
+      { class: 'banner' },
+      el('span', {}, 'SnowCut closed with unsaved work. Restore it?'),
+      el('button', {
+        class: 'btn small primary',
+        onclick: async () => {
+          banner.remove();
+          try {
+            await loadSerialized(saved, localStorage.getItem('snowcut.autosave.path') || null);
+            store.setDirty(true);
+          } catch {
+            toast('Could not restore', 'error');
+          }
+        },
+      }, 'Restore'),
+      el('button', {
+        class: 'btn small ghost',
+        onclick: () => {
+          banner.remove();
+          localStorage.removeItem('snowcut.autosave');
+        },
+      }, 'Dismiss')
+    );
+    document.body.append(banner);
+  } else if (!localStorage.getItem('snowcut.welcomed')) {
+    localStorage.setItem('snowcut.welcomed', '1');
+    setTimeout(showHelp, 400);
+  }
+}
+window.__snowcut = { store, preview, timeline, library, inspector, exporter, loadSerialized, setAspect, templateDialog, cutToBeat, reframeClip, matchColor: matchColorAction, copySelection, paste, addMarker, startFresh, TEMPLATES };

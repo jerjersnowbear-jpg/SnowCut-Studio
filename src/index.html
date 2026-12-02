@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' snowcut:; img-src 'self' data: blob: snowcut:; media-src 'self' blob: snowcut:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' snowcut:"
+    />
+    <title>SnowCut Studio</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header id="topbar">
+      <div class="brand"><img src="img/icon.png" alt="" /><span>SnowCut <b>Studio</b></span></div>
+      <div class="tb-group" id="fileButtons"></div>
+      <input id="projectName" spellcheck="false" maxlength="80" title="Project name" />
+      <div class="tb-spacer"></div>
+      <div class="tb-group" id="editButtons"></div>
+      <button id="exportBtn" class="btn primary big"></button>
+    </header>
+
+    <main id="workspace">
+      <aside id="library" class="panel"></aside>
+
+      <section id="viewer" class="panel">
+        <div id="stageHost">
+          <div id="stage">
+            <canvas id="gl"></canvas>
+            <canvas id="ov"></canvas>
+            <div id="stageEmpty">
+              <div class="se-icon"></div>
+              <h2>Start your film</h2>
+              <p>Import videos, photos and music, then drop them on the timeline.</p>
+              <div class="btn-row" style="justify-content:center">
+                <button class="btn primary" id="stageImport">Import media</button>
+                <button class="btn" id="stageTemplate">Start from a template</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="transport">
+          <div class="tp-left"><span id="tcNow">00:00:00</span><span class="tc-sep">/</span><span id="tcTotal">00:00</span></div>
+          <div class="tp-mid" id="transportButtons"></div>
+          <div class="tp-right" id="transportRight"></div>
+        </div>
+      </section>
+
+      <aside id="inspector" class="panel">
+        <nav id="tabs"></nav>
+        <div id="tabBody"></div>
+      </aside>
+    </main>
+
+    <section id="timeline">
+      <div id="tlToolbar"></div>
+    </section>
+
+    <div id="modalHost"></div>
+    <div id="menuHost"></div>
+    <div id="toasts"></div>
+    <div id="dropVeil"><div>Drop to import</div></div>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

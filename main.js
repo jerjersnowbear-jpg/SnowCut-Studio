@@ -1,0 +1,584 @@
+'use strict';
+const { app, BrowserWindow, protocol, ipcMain, dialog, shell, Menu, net, safeStorage } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const fsp = fs.promises;
+const os = require('os');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const { Readable } = require('stream');
+const { buildPlan } = require('./shared/render-plan');
+const services = require('./services');
+
+const FFMPEG = (() => {
+  if (process.env.SNOWCUT_FFMPEG) return process.env.SNOWCUT_FFMPEG;
+  try {
+    return require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+  } catch {
+    return 'ffmpeg';
+  }
+})();
+
+const SRC_DIR = path.join(__dirname, 'src');
+const ASSETS = path.join(__dirname, 'assets').replace('app.asar', 'app.asar.unpacked');
+const SCHEME = 'snowcut';
+
+// If the graphics driver is blocklisted, fall back to software WebGL so the
+// look preview still works (slower, but correct).
+app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+  },
+]);
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.woff2': 'font/woff2',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.wmv': 'video/x-ms-wmv',
+  '.mts': 'video/mp2t',
+  '.m2ts': 'video/mp2t',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.wma': 'audio/x-ms-wma',
+};
+const mimeFor = (p) => MIME[path.extname(p).toLowerCase()] || 'application/octet-stream';
+
+const VIDEO_EXT = ['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.wmv', '.mts', '.m2ts', '.3gp'];
+const IMAGE_EXT = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif'];
+const AUDIO_EXT = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.oga', '.flac', '.wma', '.opus'];
+const kindOf = (p) => {
+  const e = path.extname(p).toLowerCase();
+  if (VIDEO_EXT.includes(e)) return 'video';
+  if (IMAGE_EXT.includes(e)) return 'image';
+  if (AUDIO_EXT.includes(e)) return 'audio';
+  return null;
+};
+
+// ---------------------------------------------------------------- protocol
+async function serveFile(file, request, extraHeaders = {}) {
+  let stat;
+  try {
+    stat = await fsp.stat(file);
+  } catch {
+    return new Response('Not found', { status: 404 });
+  }
+  const size = stat.size;
+  const type = mimeFor(file);
+  const range = request.headers.get('Range');
+  const base = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', ...extraHeaders };
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    let start = m && m[1] ? parseInt(m[1], 10) : 0;
+    let end = m && m[2] ? parseInt(m[2], 10) : size - 1;
+    if (m && !m[1] && m[2]) {
+      start = Math.max(0, size - parseInt(m[2], 10));
+      end = size - 1;
+    }
+    end = Math.min(end, size - 1);
+    if (start >= size || start > end) {
+      return new Response(null, { status: 416, headers: { ...base, 'Content-Range': `bytes */${size}` } });
+    }
+    const stream = fs.createReadStream(file, { start, end });
+    return new Response(Readable.toWeb(stream), {
+      status: 206,
+      headers: { ...base, 'Content-Length': String(end - start + 1), 'Content-Range': `bytes ${start}-${end}/${size}` },
+    });
+  }
+  return new Response(Readable.toWeb(fs.createReadStream(file)), {
+    status: 200,
+    headers: { ...base, 'Content-Length': String(size) },
+  });
+}
+
+async function handleProtocol(request) {
+  const url = new URL(request.url);
+  if (url.host !== 'app') return new Response('Not found', { status: 404 });
+  if (url.pathname === '/media') {
+    const p = url.searchParams.get('p') || '';
+    if (!path.isAbsolute(p) || !kindOf(p)) return new Response('Forbidden', { status: 403 });
+    return serveFile(p, request);
+  }
+  const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
+  const full = path.normalize(path.join(SRC_DIR, rel));
+  if (!full.startsWith(SRC_DIR)) return new Response('Forbidden', { status: 403 });
+  // App files live inside app.asar once installed, so read them whole.
+  try {
+    const data = await fsp.readFile(full);
+    return new Response(data, { status: 200, headers: { 'Content-Type': mimeFor(full), 'Cache-Control': 'no-store' } });
+  } catch {
+    return new Response('Not found', { status: 404 });
+  }
+}
+
+// ---------------------------------------------------------------- ffmpeg helpers
+function run(args, { cwd, onStdout, input } = {}) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(FFMPEG, args, { cwd, windowsHide: true });
+    const out = [];
+    let err = '';
+    proc.stdout.on('data', (d) => (onStdout ? onStdout(d) : out.push(d)));
+    proc.stderr.on('data', (d) => {
+      err += d.toString();
+      if (err.length > 200000) err = err.slice(-100000);
+    });
+    proc.on('error', reject);
+    proc.on('close', (code) => resolve({ code, stdout: Buffer.concat(out), stderr: err, proc }));
+    if (input) proc.stdin.end(input);
+  });
+}
+
+function parseTime(h, m, s) {
+  return Number(h) * 3600 + Number(m) * 60 + parseFloat(s);
+}
+
+async function probe(file) {
+  const kind = kindOf(file);
+  const { stderr } = await run(['-hide_banner', '-i', file]);
+  if (/No such file|Invalid data found/i.test(stderr)) throw new Error('This file could not be read.');
+  const dm = /Duration: (\d+):(\d+):([\d.]+)/.exec(stderr);
+  let duration = dm ? parseTime(dm[1], dm[2], dm[3]) : 0;
+  const lines = stderr.split(/\r?\n/);
+  let width = 0;
+  let height = 0;
+  let fps = 0;
+  let hasVideo = false;
+  let hasAudio = false;
+  let rotation = 0;
+  for (const line of lines) {
+    if (/Stream #\d+:\d+.*: Video:/.test(line) && !/attached pic/.test(line)) {
+      if (!hasVideo) {
+        const s = /, (\d{2,5})x(\d{2,5})/.exec(line);
+        if (s) {
+          width = +s[1];
+          height = +s[2];
+        }
+        const f = /([\d.]+) fps/.exec(line);
+        if (f) fps = parseFloat(f[1]);
+      }
+      hasVideo = true;
+    }
+    if (/Stream #\d+:\d+.*: Audio:/.test(line)) hasAudio = true;
+    const r = /rotation of (-?[\d.]+) degrees/.exec(line) || /rotate\s*:\s*(-?\d+)/.exec(line);
+    if (r) rotation = Math.round(parseFloat(r[1]));
+  }
+  if (Math.abs(rotation) === 90 || Math.abs(rotation) === 270) [width, height] = [height, width];
+  if (kind === 'image') duration = 0;
+  if (kind === 'video' && !hasVideo) throw new Error('No video stream found in this file.');
+  if (kind === 'audio' && !hasAudio) throw new Error('No audio found in this file.');
+  return { kind, duration, width, height, fps, hasAudio, hasVideo };
+}
+
+async function thumbnail(file, kind, duration) {
+  const at = kind === 'video' ? Math.min(1, (duration || 0) / 3) : 0;
+  const args = ['-hide_banner', '-loglevel', 'error'];
+  if (kind === 'video') args.push('-ss', String(at));
+  args.push('-i', file, '-frames:v', '1', '-vf', 'scale=320:180:force_original_aspect_ratio=increase,crop=320:180', '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '5', 'pipe:1');
+  const { stdout } = await run(args);
+  if (!stdout.length) return null;
+  return 'data:image/jpeg;base64,' + stdout.toString('base64');
+}
+
+async function waveform(file) {
+  const { stdout } = await run([
+    '-hide_banner', '-loglevel', 'error', '-i', file,
+    '-filter_complex', 'aformat=channel_layouts=mono,compand=gain=3,showwavespic=s=2000x120:colors=white',
+    '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
+  ]);
+  if (!stdout.length) return null;
+  return 'data:image/png;base64,' + stdout.toString('base64');
+}
+
+const proxyJobs = new Map();
+async function makeProxy(file, sender) {
+  const dir = path.join(app.getPath('userData'), 'proxies');
+  await fsp.mkdir(dir, { recursive: true });
+  const stat = await fsp.stat(file);
+  const key = crypto.createHash('sha1').update(file + stat.size + stat.mtimeMs).digest('hex').slice(0, 16);
+  const out = path.join(dir, key + '.mp4');
+  try {
+    await fsp.access(out);
+    return out;
+  } catch {}
+  if (proxyJobs.has(out)) return proxyJobs.get(out);
+  const job = (async () => {
+    const info = await probe(file);
+    const tmp = out + '.part.mp4';
+    const args = [
+      '-hide_banner', '-y', '-i', file,
+      '-vf', 'scale=-2:min(720\\,ih),format=yuv420p',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-g', '24',
+      '-c:a', 'aac', '-b:a', '160k', '-ac', '2',
+      '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', tmp,
+    ];
+    const res = await run(args, {
+      onStdout: (d) => {
+        const m = /out_time_us=(\d+)/.exec(d.toString());
+        if (m && info.duration > 0 && !sender.isDestroyed()) {
+          sender.send('proxy-progress', { file, progress: Math.min(1, Number(m[1]) / 1e6 / info.duration) });
+        }
+      },
+    });
+    if (res.code !== 0) throw new Error('Could not prepare this video for preview.');
+    await fsp.rename(tmp, out);
+    return out;
+  })();
+  proxyJobs.set(out, job);
+  try {
+    return await job;
+  } finally {
+    proxyJobs.delete(out);
+  }
+}
+
+// ---------------------------------------------------------------- export
+let currentExport = null;
+
+/** Temp folder with the editor's helper files (LUTs, PNGs) and the noise model. */
+async function prepareWork(files) {
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'snowcut-export-'));
+  for (const [name, content] of Object.entries(files || {})) {
+    if (!/^[\w.-]+$/.test(name)) throw new Error('Bad helper file name');
+    const data = content.startsWith('data:') ? Buffer.from(content.slice(content.indexOf(',') + 1), 'base64') : Buffer.from(content, 'utf8');
+    await fsp.writeFile(path.join(workDir, name), data);
+  }
+  await fsp.copyFile(path.join(ASSETS, 'voice.rnnn'), path.join(workDir, 'voice.rnnn')).catch(() => {});
+  return workDir;
+}
+
+/** Render the timeline's audio to a 16 kHz WAV, then run speech-to-text. */
+async function makeCaptions(sender, job, files, opts) {
+  const workDir = await prepareWork(files);
+  const progress = (d) => !sender.isDestroyed() && sender.send('task-progress', { task: 'captions', ...d });
+  try {
+    progress({ stage: 'Preparing audio', p: 0 });
+    const wav = path.join(workDir, 'speech.wav');
+    const plan = buildPlan({ ...job, audioOnly: { path: wav, rate: 16000, include: opts.include || ['voice'] } });
+    await fsp.writeFile(path.join(workDir, 'graph.txt'), plan.filter, 'utf8');
+    const r = await run(plan.args, { cwd: workDir });
+    if (r.code !== 0) throw new Error('Could not prepare the audio:\n' + r.stderr.split(/\r?\n/).slice(-5).join('\n'));
+    return await services.transcribe(wav, opts, progress);
+  } finally {
+    fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function startExport(sender, job, files) {
+  if (currentExport) throw new Error('An export is already running.');
+  const workDir = await prepareWork(files);
+  try {
+    const plan = buildPlan(job);
+    await fsp.writeFile(path.join(workDir, 'graph.txt'), plan.filter, 'utf8');
+    const started = Date.now();
+    const result = await new Promise((resolve, reject) => {
+      const proc = spawn(FFMPEG, plan.args, { cwd: workDir, windowsHide: true });
+      currentExport = { proc, cancelled: false };
+      let err = '';
+      let buf = '';
+      proc.stdout.on('data', (d) => {
+        buf += d.toString();
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          const m = /^out_time_us=(\d+)/.exec(line);
+          if (m && !sender.isDestroyed()) {
+            const done = Number(m[1]) / 1e6;
+            const progress = Math.max(0, Math.min(1, done / plan.total));
+            const elapsed = (Date.now() - started) / 1000;
+            const eta = progress > 0.02 ? (elapsed / progress) * (1 - progress) : null;
+            sender.send('export-progress', { progress, eta, elapsed });
+          }
+        }
+      });
+      proc.stderr.on('data', (d) => {
+        err += d.toString();
+        if (err.length > 200000) err = err.slice(-100000);
+      });
+      proc.on('error', reject);
+      proc.on('close', (code) => resolve({ code, err }));
+    });
+    const cancelled = currentExport && currentExport.cancelled;
+    if (cancelled) {
+      await fsp.rm(job.output.path, { force: true }).catch(() => {});
+      return { ok: false, cancelled: true };
+    }
+    if (result.code !== 0) {
+      const tail = result.err.split(/\r?\n/).filter(Boolean).slice(-25).join('\n');
+      const logPath = path.join(app.getPath('userData'), 'last-export-error.txt');
+      await fsp.writeFile(logPath, result.err + '\n\nGRAPH:\n' + plan.filter).catch(() => {});
+      return { ok: false, error: tail, logPath };
+    }
+    return { ok: true, path: job.output.path, seconds: (Date.now() - started) / 1000 };
+  } finally {
+    currentExport = null;
+    fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------- window
+let win = null;
+let dirty = false;
+let pendingOpen = null;
+
+function fileArg(argv) {
+  return argv.slice(1).find((a) => a && a.toLowerCase().endsWith('.snowcut') && fs.existsSync(a)) || null;
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1600,
+    height: 960,
+    minWidth: 1180,
+    minHeight: 720,
+    backgroundColor: '#0d0f13',
+    title: 'SnowCut Studio',
+    icon: path.join(__dirname, 'src', 'img', 'icon.png'),
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  win.once('ready-to-show', () => {
+    win.maximize();
+    win.show();
+  });
+  win.loadURL(`${SCHEME}://app/index.html`);
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith(`${SCHEME}://app/`)) e.preventDefault();
+  });
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();
+  });
+  win.on('close', (e) => {
+    if (!dirty) return;
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'question',
+      buttons: ['Save', "Don't save", 'Cancel'],
+      defaultId: 0,
+      cancelId: 2,
+      title: 'SnowCut Studio',
+      message: 'Save changes to your project before closing?',
+    });
+    e.preventDefault();
+    if (choice === 0) win.webContents.send('save-and-close');
+    else if (choice === 1) {
+      // Discarding on purpose: drop the crash-recovery copy too.
+      win.webContents
+        .executeJavaScript("localStorage.removeItem('snowcut.autosave')")
+        .catch(() => {})
+        .finally(() => {
+          dirty = false;
+          win.close();
+        });
+    }
+  });
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_e, argv) => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    const f = fileArg(argv);
+    if (f) win.webContents.send('open-project-file', f);
+  });
+
+  app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+    services.init({ app, net, safeStorage, FFMPEG, ASSETS });
+    protocol.handle(SCHEME, handleProtocol);
+    pendingOpen = fileArg(process.argv);
+    createWindow();
+  });
+
+  app.on('window-all-closed', () => {
+    if (currentExport) currentExport.proc.kill();
+    app.quit();
+  });
+}
+
+// ---------------------------------------------------------------- IPC
+const MEDIA_FILTERS = [
+  { name: 'Videos, photos and audio', extensions: [...VIDEO_EXT, ...IMAGE_EXT, ...AUDIO_EXT].map((e) => e.slice(1)) },
+  { name: 'All files', extensions: ['*'] },
+];
+
+ipcMain.handle('pick-media', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Import media', properties: ['openFile', 'multiSelections'], filters: MEDIA_FILTERS });
+  return r.canceled ? [] : r.filePaths;
+});
+ipcMain.handle('kind-of', (_e, p) => kindOf(p));
+ipcMain.handle('probe', (_e, p) => probe(p));
+ipcMain.handle('thumbnail', (_e, p, kind, duration) => thumbnail(p, kind, duration).catch(() => null));
+ipcMain.handle('waveform', (_e, p) => waveform(p).catch(() => null));
+ipcMain.handle('make-proxy', (e, p) => makeProxy(p, e.sender));
+ipcMain.handle('file-exists', async (_e, p) => {
+  try {
+    await fsp.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('save-project', async (_e, json, filePath, saveAs) => {
+  let target = filePath;
+  if (!target || saveAs) {
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Save project',
+      defaultPath: target || path.join(app.getPath('videos'), 'My Film.snowcut'),
+      filters: [{ name: 'SnowCut project', extensions: ['snowcut'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    target = r.filePath;
+  }
+  await fsp.writeFile(target, json, 'utf8');
+  return target;
+});
+ipcMain.handle('open-project', async (_e, givenPath) => {
+  let p = givenPath;
+  if (!p) {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Open project',
+      properties: ['openFile'],
+      filters: [{ name: 'SnowCut project', extensions: ['snowcut'] }],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    p = r.filePaths[0];
+  }
+  return { path: p, json: await fsp.readFile(p, 'utf8') };
+});
+ipcMain.handle('pending-open', () => {
+  const p = pendingOpen;
+  pendingOpen = null;
+  return p;
+});
+ipcMain.handle('relink-media', async (_e, name) => {
+  const r = await dialog.showOpenDialog(win, { title: `Find "${name}"`, properties: ['openFile'], filters: MEDIA_FILTERS });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle('pick-lut', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Import a .cube LUT',
+    properties: ['openFile'],
+    filters: [{ name: '3D LUT', extensions: ['cube'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return { path: r.filePaths[0], text: await fsp.readFile(r.filePaths[0], 'utf8') };
+});
+ipcMain.handle('read-lut', async (_e, p) => {
+  try {
+    return await fsp.readFile(p, 'utf8');
+  } catch {
+    return null;
+  }
+});
+ipcMain.handle('pick-export-path', async (_e, name) => {
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Export film',
+    defaultPath: path.join(app.getPath('videos'), (name || 'My Film').replace(/[\\/:*?"<>|]/g, '') + '.mp4'),
+    filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
+  });
+  return r.canceled ? null : r.filePath;
+});
+ipcMain.handle('start-export', (e, job, files) => startExport(e.sender, job, files));
+ipcMain.handle('cancel-export', () => {
+  if (currentExport) {
+    currentExport.cancelled = true;
+    currentExport.proc.kill();
+  }
+  return true;
+});
+ipcMain.handle('show-in-folder', (_e, p) => shell.showItemInFolder(p));
+ipcMain.handle('open-path', (_e, p) => shell.openPath(p));
+ipcMain.handle('set-dirty', (_e, d) => {
+  dirty = !!d;
+  return true;
+});
+ipcMain.handle('set-title', (_e, t) => {
+  if (win) win.setTitle(t);
+  return true;
+});
+ipcMain.handle('close-now', () => {
+  dirty = false;
+  if (win) win.close();
+  return true;
+});
+ipcMain.handle('app-info', () => ({ version: app.getVersion(), ffmpeg: FFMPEG }));
+
+// ---------------------------------------------------------------- v2 services
+const taskProgress = (e, task) => (d) => !e.sender.isDestroyed() && e.sender.send('task-progress', { task, ...d });
+ipcMain.handle('beats', (_e, p) => services.beats(p));
+ipcMain.handle('color-stats', (_e, p, kind, a, b) => services.colorStats(p, kind, a, b));
+ipcMain.handle('stabilize', (e, p) => services.stabilize(p, taskProgress(e, `stab:${p}`)));
+ipcMain.handle('clean-audio', (e, p, level) => services.cleanAudio(p, level, taskProgress(e, `clean:${p}`)));
+ipcMain.handle('captions', (e, job, files, opts) => makeCaptions(e.sender, job, files, opts || {}));
+ipcMain.handle('whisper-status', (_e, model) => services.whisperStatus(model));
+ipcMain.handle('tts-voices', (_e, engine) => services.listVoices(engine));
+ipcMain.handle('tts-speak', (e, opts) => services.speak(opts, taskProgress(e, 'tts')));
+ipcMain.handle('set-secret', (_e, name, value) => services.setSecret(name, value));
+ipcMain.handle('has-secret', async (_e, name) => !!(await services.getSecret(name)));
+ipcMain.handle('platform', () => process.platform);
+ipcMain.handle('pick-image', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose a logo (PNG with transparency works best)', properties: ['openFile'], filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle('resolve-rel', async (_e, projectPath, rel) => {
+  if (!projectPath || !rel) return null;
+  const p = path.resolve(path.dirname(projectPath), rel);
+  try {
+    await fsp.access(p);
+    return p;
+  } catch {
+    return null;
+  }
+});
+ipcMain.handle('collect', async (e, name, files) => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose where to put the collected project folder', properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return services.collect(r.filePaths[0], name, files, taskProgress(e, 'collect'));
+});
+ipcMain.handle('save-text', async (_e, defaultName, text, ext) => {
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('videos'), defaultName), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+  if (r.canceled || !r.filePath) return null;
+  await fsp.writeFile(r.filePath, text, 'utf8');
+  return r.filePath;
+});
+ipcMain.handle('write-project', async (_e, p, json) => {
+  await fsp.writeFile(p, json, 'utf8');
+  return p;
+});

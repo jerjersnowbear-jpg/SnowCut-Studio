@@ -1,0 +1,731 @@
+// Live preview engine: keeps one media element per nearby clip in sync with
+// the timeline, mixes their audio with Web Audio (with level meters), and
+// draws the picture through the WebGL compositor plus a 2D overlay layer
+// (vignette, letterbox, titles, watermark, fades).
+import { store, filmTiming, aDur, ovDur, localToSrc, srcToLocal, speedAt, clipIsRamped, envAt, frameSize } from './store.js';
+import { Compositor, placeRect, motionWindow, applyWindow } from './gl.js';
+import { bakeLut, isIdentity, parseCube, lutKey } from './looks.js';
+import { letterboxBar } from './looks.js';
+import { drawFrame, frameNeeded, drawTitle, drawTitleCard, titleAlpha, titleOffset, drawCredits, typeRate, titleChars, watermarkRect } from './overlays.js';
+import { mediaUrl } from './util.js';
+
+const LOOKAHEAD = 4;
+const KEEP_BEHIND = 2;
+const hexRgba = (hex, a = 1) => {
+  const n = parseInt((hex || '#ffffff').replace('#', ''), 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, a];
+};
+
+/** Which file plays for a clip: stabilized copy, cleaned voice, proxy or original. */
+export function sourceFor(media, clip, track) {
+  if (!media) return null;
+  if (track === 'film' && clip?.stabilize && media.stab) return media.stab;
+  if (track === 'voice') {
+    const lvl = store.project.audio.clean;
+    if (lvl && lvl !== 'off' && media.cleaned?.[lvl] && store.previewClean !== false) return media.cleaned[lvl];
+  }
+  return media.proxy || media.path;
+}
+
+export class Preview {
+  constructor(stage) {
+    this.stage = stage;
+    this.glCanvas = stage.querySelector('#gl');
+    this.ovCanvas = stage.querySelector('#ov');
+    this.ov = this.ovCanvas.getContext('2d');
+    this.comp = new Compositor(this.glCanvas);
+    if (!this.comp.ok) this.fallback = this.glCanvas.getContext('2d');
+    this.time = 0;
+    this.playing = false;
+    this.rate = 1;
+    this.els = new Map();
+    this.titleCache = new Map();
+    this.frameCache = null;
+    this.needsRender = true;
+    this.listeners = new Set();
+    this.ctx = null;
+    this.master = null;
+    this.duck = 1;
+    this.levels = { l: -90, r: -90, pl: -90, pr: -90 };
+    this.lastTick = performance.now();
+    this.customLut = null;
+    this.customLutPath = null;
+    this.logo = { id: null, img: null };
+    this.W = 960;
+    this.H = 540;
+    const ro = new ResizeObserver(() => this.layout());
+    ro.observe(stage.parentElement);
+    this.layout();
+    const loop = (now) => {
+      try {
+        this.tick(now);
+      } catch (e) {
+        console.error(e);
+      }
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+
+  onTime(fn) {
+    this.listeners.add(fn);
+  }
+
+  aspectRatio() {
+    const { W, H } = frameSize(store.project.aspect);
+    return W / H;
+  }
+
+  layout() {
+    const host = this.stage.parentElement;
+    const r = host.getBoundingClientRect();
+    const availW = Math.max(160, r.width - 24);
+    const availH = Math.max(90, r.height - 24);
+    const ar = this.aspectRatio();
+    let w = availW;
+    let h = w / ar;
+    if (h > availH) {
+      h = availH;
+      w = h * ar;
+    }
+    this.stage.style.width = `${Math.floor(w)}px`;
+    this.stage.style.height = `${Math.floor(h)}px`;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const full = frameSize(store.project.aspect, 1080);
+    let W = Math.min(Math.round(w * dpr), full.W);
+    let H = Math.round(W / ar);
+    W -= W % 2;
+    H -= H % 2;
+    if (W !== this.W || H !== this.H) {
+      this.W = W;
+      this.H = H;
+      this.titleCache.clear();
+      this.frameCache = null;
+      for (const rec of this.els.values()) if (rec.canvas) rec.stale = true;
+    }
+    this.comp.resize(this.W, this.H);
+    if (this.fallback) {
+      this.glCanvas.width = this.W;
+      this.glCanvas.height = this.H;
+    }
+    this.ovCanvas.width = this.W;
+    this.ovCanvas.height = this.H;
+    this.needsRender = true;
+  }
+
+  // ------------------------------------------------------------ look
+  async setCustomLutPath(p) {
+    if (p === this.customLutPath) return;
+    this.customLutPath = p;
+    this.customLut = null;
+    if (p) {
+      const text = await window.snow.readLut(p);
+      if (text) {
+        try {
+          this.customLut = parseCube(text);
+        } catch {
+          this.customLut = null;
+        }
+      }
+    }
+    this.comp.clearLuts?.();
+    this.needsRender = true;
+  }
+  setCustomLut(lut, p) {
+    this.customLut = lut;
+    this.customLutPath = p;
+    this.comp.clearLuts?.();
+    this.needsRender = true;
+  }
+  lutFor(clipColor) {
+    const look = store.project.look;
+    if (isIdentity(look, this.customLut, clipColor)) return null;
+    const key = lutKey(look, this.customLutPath + (this.customLut ? '+' : ''), clipColor);
+    return this.comp.lut(key, () => bakeLut(look, this.customLut, 33, clipColor));
+  }
+
+  syncLook() {
+    const look = store.project.look;
+    if ((look.lutPath || null) !== this.customLutPath) this.setCustomLutPath(look.lutPath || null);
+    const fkey = JSON.stringify([look.vignette, look.letterbox, this.W, this.H]);
+    if (!this.frameCache || this.frameCache.key !== fkey) {
+      if (frameNeeded(look)) {
+        const c = this.frameCache?.canvas || document.createElement('canvas');
+        c.width = this.W;
+        c.height = this.H;
+        drawFrame(c.getContext('2d'), this.W, this.H, look);
+        this.frameCache = { key: fkey, canvas: c, on: true };
+      } else this.frameCache = { key: fkey, canvas: null, on: false };
+      this.titleCache.clear();
+    }
+    const wm = store.project.watermark;
+    if (wm.mediaId !== this.logo.id) {
+      this.logo = { id: wm.mediaId, img: null };
+      const m = wm.mediaId ? store.mediaById(wm.mediaId) : null;
+      if (m) {
+        const img = new Image();
+        img.onload = () => {
+          this.logo.img = img;
+          this.needsRender = true;
+        };
+        img.src = mediaUrl(m.path);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ transport
+  total() {
+    return filmTiming(store.project.film).total;
+  }
+  ensureAudio() {
+    if (this.ctx) return;
+    try {
+      this.ctx = new AudioContext({ latencyHint: 'interactive' });
+      this.master = this.ctx.createGain();
+      this.master.connect(this.ctx.destination);
+      const split = this.ctx.createChannelSplitter(2);
+      this.master.connect(split);
+      this.anL = this.ctx.createAnalyser();
+      this.anR = this.ctx.createAnalyser();
+      this.anL.fftSize = this.anR.fftSize = 1024;
+      split.connect(this.anL, 0);
+      split.connect(this.anR, 1);
+      this.meterBuf = new Float32Array(1024);
+      for (const rec of this.els.values()) this.connect(rec);
+    } catch {
+      this.ctx = null;
+    }
+  }
+  play(rate = 1) {
+    const total = this.total();
+    if (total <= 0) return;
+    if (rate > 0 && this.time >= total - 0.02) this.time = 0;
+    this.ensureAudio();
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+    this.rate = rate;
+    this.playing = true;
+    this.playStartTime = this.time;
+    this.playStartWall = performance.now();
+    for (const rec of this.els.values()) rec.resync = true;
+    this.needsRender = true;
+    this.emit();
+  }
+  pause() {
+    this.playing = false;
+    this.rate = 1;
+    for (const rec of this.els.values()) if (rec.media && !rec.media.paused) rec.media.pause();
+    this.needsRender = true;
+    this.emit();
+  }
+  toggle() {
+    if (this.playing) this.pause();
+    else this.play(1);
+  }
+  /** J/K/L shuttle: dir 1 forward, -1 reverse; repeated presses speed up. */
+  shuttle(dir) {
+    if (!this.playing || Math.sign(this.rate) !== dir) this.play(dir);
+    else this.play(Math.max(-8, Math.min(8, this.rate * 2)));
+  }
+  seek(t) {
+    const total = this.total();
+    this.time = Math.max(0, Math.min(t, Math.max(0, total - 1 / (store.project.fps || 24) / 2)));
+    if (this.playing) {
+      this.playStartTime = this.time;
+      this.playStartWall = performance.now();
+      for (const rec of this.els.values()) rec.resync = true;
+    }
+    this.needsRender = true;
+    this.emit();
+  }
+  step(frames) {
+    if (this.playing) this.pause();
+    const fps = store.project.fps || 24;
+    this.seek(Math.round(this.time * fps + frames) / fps);
+  }
+  emit() {
+    for (const fn of this.listeners) fn(this.time, this.playing);
+  }
+  invalidate() {
+    this.needsRender = true;
+  }
+
+  // ------------------------------------------------------------ elements
+  connect(rec) {
+    if (!this.ctx || rec.node || !rec.media) return;
+    try {
+      rec.node = this.ctx.createMediaElementSource(rec.media);
+      rec.gain = this.ctx.createGain();
+      rec.gain.gain.value = 0;
+      rec.node.connect(rec.gain).connect(this.master);
+    } catch {
+      rec.node = null;
+    }
+  }
+
+  element(key, kind, path, extra) {
+    const src = path ? mediaUrl(path) : null;
+    let rec = this.els.get(key);
+    if (rec && rec.src === src && rec.kind === kind && !rec.stale && (!extra?.sig || rec.sig === extra.sig)) return rec;
+    if (rec) this.release(key);
+    rec = { key, kind, src, ready: false, sig: extra?.sig };
+    if (kind === 'video' || kind === 'audio') {
+      const m = document.createElement(kind === 'video' ? 'video' : 'audio');
+      m.preload = 'auto';
+      m.playsInline = true;
+      m.preservesPitch = true;
+      m.src = src;
+      m.addEventListener('loadeddata', () => {
+        rec.ready = true;
+        this.needsRender = true;
+      });
+      m.addEventListener('seeked', () => (this.needsRender = true));
+      m.addEventListener('error', () => (rec.error = true));
+      rec.media = m;
+      this.connect(rec);
+    } else if (kind === 'image') {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        rec.ready = true;
+        this.needsRender = true;
+      };
+      img.src = src;
+      rec.img = img;
+    } else if (kind === 'title' || kind === 'slot') {
+      const c = document.createElement('canvas');
+      c.width = this.W;
+      c.height = this.H;
+      const g = c.getContext('2d');
+      if (kind === 'title') drawTitleCard(g, this.W, this.H, extra.title, store.project.look);
+      else drawSlot(g, this.W, this.H, extra.label);
+      rec.canvas = c;
+      rec.ready = true;
+    }
+    this.els.set(key, rec);
+    return rec;
+  }
+
+  release(key) {
+    const rec = this.els.get(key);
+    if (!rec) return;
+    if (rec.media) {
+      try {
+        rec.media.pause();
+        rec.media.removeAttribute('src');
+        rec.media.load();
+      } catch {}
+      try {
+        rec.node?.disconnect();
+        rec.gain?.disconnect();
+      } catch {}
+    }
+    this.els.delete(key);
+  }
+
+  releaseAll() {
+    for (const k of [...this.els.keys()]) this.release(k);
+    this.titleCache.clear();
+    this.needsRender = true;
+  }
+
+  setGain(rec, v) {
+    if (!rec.gain || !this.ctx) {
+      if (rec.media && !rec.node) rec.media.volume = Math.max(0, Math.min(1, v));
+      return;
+    }
+    if (Math.abs((rec.lastGain ?? -1) - v) > 0.002) {
+      rec.gain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.015);
+      rec.lastGain = v;
+    }
+  }
+
+  syncMedia(rec, want, active, rate = 1) {
+    const m = rec.media;
+    if (!m) return;
+    const forward = this.playing && this.rate > 0;
+    if (!active || !forward) {
+      if (!m.paused) m.pause();
+      if (m.readyState >= 1 && Math.abs(m.currentTime - want) > (active ? 0.01 : 0.05) && !m.seeking) m.currentTime = Math.max(0, want);
+      return;
+    }
+    const r = Math.max(0.0625, Math.min(16, rate * this.rate));
+    if (Math.abs(m.playbackRate - r) > 0.01) m.playbackRate = r;
+    if (m.paused) {
+      if (Math.abs(m.currentTime - want) > 0.08) m.currentTime = Math.max(0, want);
+      m.play().catch(() => {});
+    } else if ((rec.resync || Math.abs(m.currentTime - want) > 0.3 * Math.max(1, r)) && !m.seeking) {
+      m.currentTime = Math.max(0, want);
+    }
+    rec.resync = false;
+  }
+
+  // ------------------------------------------------------------ main loop
+  tick(now) {
+    const dt = Math.min(0.1, (now - this.lastTick) / 1000);
+    this.lastTick = now;
+    const project = store.project;
+    const timing = filmTiming(project.film);
+    const total = timing.total;
+
+    if (this.playing) {
+      let t = this.playStartTime + ((now - this.playStartWall) / 1000) * this.rate;
+      if (this.rate === 1) {
+        const cur = timing.items.filter((it) => this.time >= it.start && this.time < it.end);
+        if (cur.length === 1 && cur[0].clip.kind === 'video') {
+          const rec = this.els.get(cur[0].clip.id);
+          const m = rec?.media;
+          if (m && !m.paused && !m.seeking && m.readyState >= 3) {
+            const mt = cur[0].start + srcToLocal(cur[0].clip, m.currentTime - cur[0].clip.in);
+            if (Math.abs(mt - t) < 0.25) t = Math.max(this.time, mt);
+          }
+        }
+      }
+      this.time = t;
+      this.playStartTime = t;
+      this.playStartWall = now;
+      if (this.time >= total) {
+        this.time = total;
+        this.pause();
+      } else if (this.time <= 0 && this.rate < 0) {
+        this.time = 0;
+        this.pause();
+      }
+    }
+
+    this.syncLook();
+    const time = this.time;
+    const keepFrom = time - KEEP_BEHIND;
+    const keepTo = time + LOOKAHEAD;
+    const live = new Set();
+    const audio = project.audio;
+    const fIn = Math.min(project.fadeIn || 0, total / 3);
+    const fOut = Math.min(project.fadeOut || 0, total / 3);
+    let master = 1;
+    if (fIn > 0 && time < fIn) master = Math.min(master, time / fIn);
+    if (fOut > 0 && time > total - fOut) master = Math.min(master, Math.max(0, (total - time) / fOut));
+    const audible = this.playing && this.rate > 0;
+
+    // ---- film track
+    const active = [];
+    for (const it of timing.items) {
+      const c = it.clip;
+      if (it.end < keepFrom || it.start > keepTo) continue;
+      const m = c.mediaId ? store.mediaById(c.mediaId) : null;
+      if ((c.kind === 'video' || c.kind === 'image') && (!m || m.offline || m.status === 'loading' || m.status === 'error')) continue;
+      let rec;
+      if (c.kind === 'title') rec = this.element(c.id, 'title', null, { title: c.title, sig: JSON.stringify([c.title, this.W, this.H, project.look.letterbox]) });
+      else if (c.kind === 'slot') rec = this.element(c.id, 'slot', null, { label: c.label, sig: `${c.label}|${this.W}x${this.H}` });
+      else rec = this.element(c.id, c.kind, sourceFor(m, c, 'film'));
+      live.add(c.id);
+      const isActive = time >= it.start && time < it.end;
+      if (isActive) active.push({ it, rec, media: m });
+      if (rec.media) {
+        const local = Math.max(0, time - it.start);
+        this.syncMedia(rec, c.in + localToSrc(c, local), isActive, speedAt(c, local));
+        let g = c.muted || clipIsRamped(c) ? 0 : (c.volume ?? 1) * (audio.clipVolume ?? 1);
+        if (isActive && audible) {
+          const next = timing.items[it.index + 1];
+          if (it.tdur > 0 && time < it.start + it.tdur) g *= (time - it.start) / it.tdur;
+          if (next && next.tdur > 0 && time >= next.start) g *= 1 - (time - next.start) / next.tdur;
+        } else g = 0;
+        this.setGain(rec, g * master);
+      }
+    }
+
+    // ---- overlay track
+    const ovActive = [];
+    for (const o of project.overlay) {
+      const d = ovDur(o);
+      if (o.start + d < keepFrom || o.start > keepTo || o.start >= total) continue;
+      const m = store.mediaById(o.mediaId);
+      if (!m || m.offline || m.status === 'loading' || m.status === 'error') continue;
+      const rec = this.element(o.id, o.kind, sourceFor(m, o, 'overlay'));
+      live.add(o.id);
+      const isActive = time >= o.start && time < o.start + d;
+      if (isActive) ovActive.push({ o, rec, m, d });
+      if (rec.media) {
+        this.syncMedia(rec, (o.in || 0) + Math.max(0, time - o.start), isActive);
+        this.setGain(rec, isActive && audible ? (o.volume || 0) * master : 0);
+      }
+    }
+
+    // ---- voice + music
+    let voiceActive = false;
+    const pending = [];
+    for (const [track, trackVol] of [
+      ['voice', audio.voiceVolume ?? 1],
+      ['music', audio.musicVolume ?? 1],
+    ]) {
+      for (const c of project[track]) {
+        const d = aDur(c);
+        if (c.start + d < keepFrom || c.start > keepTo || c.start >= total) continue;
+        const m = store.mediaById(c.mediaId);
+        if (!m || m.offline || m.status === 'error') continue;
+        const rec = this.element(c.id, 'audio', sourceFor(m, c, track));
+        live.add(c.id);
+        const isActive = time >= c.start && time < c.start + d;
+        this.syncMedia(rec, c.in + Math.max(0, time - c.start), isActive);
+        let g = 0;
+        if (isActive) {
+          const local = time - c.start;
+          g = (c.volume ?? 1) * trackVol * envAt(c.env, local);
+          const fi = Math.min(c.fadeIn || 0, d / 2);
+          const fo = Math.min(c.fadeOut || 0, d / 2);
+          if (fi > 0 && local < fi) g *= local / fi;
+          if (fo > 0 && local > d - fo) g *= Math.max(0, (d - local) / fo);
+          if (track === 'voice' && g > 0.01) voiceActive = true;
+        }
+        pending.push({ rec, g: audible ? g : 0, track });
+      }
+    }
+    const duckTarget = audio.duck !== false && voiceActive ? Math.pow(10, (-(audio.duckAmount ?? 0.6) * 20) / 20) : 1;
+    const tau = duckTarget < this.duck ? 0.04 : 0.45;
+    this.duck += (duckTarget - this.duck) * (1 - Math.exp(-dt / tau));
+    for (const p of pending) this.setGain(p.rec, p.g * master * (p.track === 'music' ? this.duck : 1));
+
+    for (const k of [...this.els.keys()]) if (!live.has(k)) this.release(k);
+    this.updateMeters();
+
+    // ---- picture
+    if (!this.playing && !this.needsRender) return;
+    this.needsRender = false;
+    const W = this.W;
+    const H = this.H;
+    active.sort((a, b) => a.it.index - b.it.index);
+    const toLayer = (x) => {
+      if (!x) return null;
+      const c = x.it.clip;
+      const r = x.rec;
+      let source = null;
+      let w = 0;
+      let h = 0;
+      if (r.media && r.ready) [source, w, h] = [r.media, r.media.videoWidth, r.media.videoHeight];
+      else if (r.img && r.ready) [source, w, h] = [r.img, r.img.naturalWidth, r.img.naturalHeight];
+      else if (r.canvas) [source, w, h] = [r.canvas, W, H];
+      const card = c.kind === 'title' || c.kind === 'slot';
+      const fit = card ? 'fill' : c.fit === 'blur' ? 'fit' : c.fit;
+      let rect = placeRect(w, h, W, H, fit, card ? null : c.frame);
+      let blur = null;
+      if (!card && c.fit === 'blur' && w && h) {
+        const bg = placeRect(w, h, W, H, 'fill', { x: 0.5, y: 0.5, zoom: 1 });
+        const lod = Math.max(1, Math.log2(Math.max(w, h) / (Math.max(W, H) / 6)) + 1.6);
+        blur = { rect: bg, lod };
+      }
+      const win = card ? null : motionWindow(c.motion, Math.max(0, Math.min(1, (time - x.it.start) / x.it.dur)));
+      if (win) {
+        rect = applyWindow(rect, win);
+        if (blur) blur.rect = applyWindow(blur.rect, win);
+      }
+      return { source, rect, blur, lut: card ? null : this.lutFor(c.color) };
+    };
+    const a = toLayer(active[0]);
+    const b = toLayer(active[1]);
+    let ttype = 'none';
+    let progress = 0;
+    if (active[1]) {
+      ttype = active[1].it.ttype;
+      progress = Math.max(0, Math.min(1, (time - active[1].it.start) / active[1].it.tdur));
+    }
+    const overlays = [];
+    for (const { o, rec, d } of ovActive) {
+      let source = null;
+      let w = 0;
+      let h = 0;
+      if (rec.media && rec.ready) [source, w, h] = [rec.media, rec.media.videoWidth, rec.media.videoHeight];
+      else if (rec.img && rec.ready) [source, w, h] = [rec.img, rec.img.naturalWidth, rec.img.naturalHeight];
+      if (!source || !w) continue;
+      const local = time - o.start;
+      let fade = 1;
+      const fi = Math.min(o.fadeIn || 0, d / 2);
+      const fo = Math.min(o.fadeOut || 0, d / 2);
+      if (fi > 0 && local < fi) fade = Math.min(fade, local / fi);
+      if (fo > 0 && local > d - fo) fade = Math.min(fade, (d - local) / fo);
+      const opacity = (o.opacity ?? 1) * Math.max(0, fade);
+      if (o.mode === 'pip') {
+        const box = pipBox(o, w, h, W, H);
+        const b = (o.border?.w || 0) * Math.min(W, H);
+        const inner = [box.x / W, box.y / H, box.w / W, box.h / H];
+        const outer = [inner[0] - b / W, inner[1] - b / H, inner[2] + (2 * b) / W, inner[3] + (2 * b) / H];
+        overlays.push({ source, slot: `ov_${o.id}`, outer, inner, edge: hexRgba(o.border?.color, b > 0 ? 1 : 0), opacity, lut: this.lutFor(o.color) });
+      } else {
+        overlays.push({ source, slot: `ov_${o.id}`, outer: [0, 0, 1, 1], inner: placeRect(w, h, W, H, o.fit, o.frame), edge: [0, 0, 0, 1], opacity, lut: this.lutFor(o.color) });
+      }
+    }
+    const grain = ((project.look.grain || 0) * 28) / 219;
+    if (this.comp.ok) {
+      this.comp.render({ a, b, ttype, progress, overlays, grain, seed: this.playing ? (now % 1000) / 1000 : 0.37 });
+    } else if (this.fallback) {
+      const g = this.fallback;
+      g.fillStyle = '#000';
+      g.fillRect(0, 0, W, H);
+      const draw = (l, alpha) => {
+        if (!l || !l.source) return;
+        g.globalAlpha = alpha;
+        g.drawImage(l.source, l.rect[0] * W, l.rect[1] * H, l.rect[2] * W, l.rect[3] * H);
+        g.globalAlpha = 1;
+      };
+      draw(a, 1);
+      if (b) draw(b, progress);
+      for (const o of overlays) {
+        g.globalAlpha = o.opacity;
+        g.drawImage(o.source, o.inner[0] * W, o.inner[1] * H, o.inner[2] * W, o.inner[3] * H);
+        g.globalAlpha = 1;
+      }
+    }
+
+    // ---- overlay layer
+    const ov = this.ov;
+    ov.clearRect(0, 0, W, H);
+    if (this.frameCache?.on && this.frameCache.canvas) ov.drawImage(this.frameCache.canvas, 0, 0);
+    for (const t of project.titles) {
+      const al = titleAlpha(t, time);
+      if (al <= 0 || t.start >= total) continue;
+      this.drawTitleAt(ov, t, time, al);
+    }
+    const wm = project.watermark;
+    if (wm.mediaId && this.logo.img) {
+      const r = watermarkRect(wm, this.logo.img.naturalWidth, this.logo.img.naturalHeight, W, H, letterboxBar(project.look, W, H));
+      if (r) {
+        ov.globalAlpha = wm.opacity ?? 0.85;
+        ov.drawImage(this.logo.img, r.x, r.y, r.w, r.h);
+        ov.globalAlpha = 1;
+      }
+    }
+    let fadeA = 0;
+    if (fIn > 0 && time < fIn) fadeA = Math.max(fadeA, 1 - time / fIn);
+    if (fOut > 0 && time > total - fOut) fadeA = Math.max(fadeA, (time - (total - fOut)) / fOut);
+    if (total <= 0) fadeA = 0;
+    if (fadeA > 0) {
+      ov.fillStyle = `rgba(0,0,0,${Math.min(1, fadeA)})`;
+      ov.fillRect(0, 0, W, H);
+      if (!this.playing && fadeA > 0.6) {
+        ov.save();
+        ov.fillStyle = 'rgba(255,255,255,0.55)';
+        ov.font = `500 ${Math.round(Math.min(W, H) * 0.028)}px Inter`;
+        ov.textAlign = 'center';
+        ov.fillText(time < total / 2 ? 'Fading in from black (change it on the Look tab)' : 'Fading out to black (change it on the Look tab)', W / 2, H * 0.94);
+        ov.restore();
+      }
+    }
+    if (this.playing) this.emit();
+  }
+
+  drawTitleAt(ov, t, time, alpha) {
+    const W = this.W;
+    const H = this.H;
+    const look = store.project.look;
+    const baseSig = JSON.stringify([t.text, t.sub, t.style, t.color, t.size, look.letterbox, W, H]);
+    if (t.style === 'credits' || t.anim === 'credits') {
+      let c = this.titleCache.get(t.id);
+      if (!c || c.sig !== baseSig) {
+        c = { sig: baseSig, canvas: drawCredits(W, H, t) };
+        this.titleCache.set(t.id, c);
+      }
+      const h = c.canvas.height;
+      const y = H - (time - t.start) * ((h + H) / t.dur);
+      ov.drawImage(c.canvas, 0, y);
+      return;
+    }
+    let reveal = null;
+    if (t.anim === 'type') {
+      const n = titleChars(t);
+      reveal = Math.min(n, Math.floor((time - t.start) * typeRate(t)) + 1);
+      if (reveal >= n) reveal = null;
+    }
+    const key = `${t.id}|${reveal ?? 'all'}`;
+    let c = this.titleCache.get(key);
+    if (!c || c.sig !== baseSig) {
+      const canvas = c?.canvas || document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const g = canvas.getContext('2d');
+      g.clearRect(0, 0, W, H);
+      drawTitle(g, W, H, t, look, 1, reveal != null ? { reveal } : {});
+      c = { sig: baseSig, canvas };
+      this.titleCache.set(key, c);
+      if (this.titleCache.size > 200) this.titleCache.delete(this.titleCache.keys().next().value);
+    }
+    const off = titleOffset(t, time, W, H);
+    ov.globalAlpha = alpha;
+    ov.drawImage(c.canvas, off.x, off.y);
+    ov.globalAlpha = 1;
+  }
+
+  updateMeters() {
+    if (!this.anL || !this.playing) {
+      const fall = (v) => Math.max(-90, v - 1.5);
+      this.levels = { l: fall(this.levels.l), r: fall(this.levels.r), pl: fall(this.levels.pl), pr: fall(this.levels.pr) };
+      return;
+    }
+    const read = (an) => {
+      an.getFloatTimeDomainData(this.meterBuf);
+      let sum = 0;
+      let peak = 0;
+      for (const v of this.meterBuf) {
+        sum += v * v;
+        peak = Math.max(peak, Math.abs(v));
+      }
+      const db = (x) => (x > 1e-6 ? 20 * Math.log10(x) : -90);
+      return [db(Math.sqrt(sum / this.meterBuf.length)), db(peak)];
+    };
+    const [l, pl] = read(this.anL);
+    const [r, pr] = read(this.anR);
+    const hold = (old, v) => (v > old ? v : Math.max(v, old - 0.8));
+    this.levels = { l, r, pl: hold(this.levels.pl, pl), pr: hold(this.levels.pr, pr) };
+  }
+
+  /** Current frame without the look, for the look thumbnails. */
+  grabRaw(w, h) {
+    const timing = filmTiming(store.project.film);
+    const it = timing.items.find((x) => this.time >= x.start && this.time < x.end) || timing.items.find((x) => x.clip.kind === 'video' || x.clip.kind === 'image');
+    if (!it || it.clip.kind === 'title' || it.clip.kind === 'slot') return null;
+    const rec = this.els.get(it.clip.id);
+    if (!rec) return null;
+    let src = null;
+    let sw = 0;
+    let sh = 0;
+    if (rec.media && rec.ready) [src, sw, sh] = [rec.media, rec.media.videoWidth, rec.media.videoHeight];
+    else if (rec.img && rec.ready) [src, sw, sh] = [rec.img, rec.img.naturalWidth, rec.img.naturalHeight];
+    if (!src) return null;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const r = placeRect(sw, sh, w, h, it.clip.fit === 'fit' ? 'fit' : 'fill', it.clip.frame);
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, w, h);
+    try {
+      g.drawImage(src, r[0] * w, r[1] * h, r[2] * w, r[3] * h);
+      return g.getImageData(0, 0, w, h);
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** Picture-in-picture box in pixels (keeps the source shape). */
+export function pipBox(o, srcW, srcH, W, H) {
+  const w = Math.max(16, (o.pip?.w ?? 0.32) * W);
+  const h = (w * srcH) / Math.max(1, srcW);
+  const x = Math.max(0, Math.min(W - w, (o.pip?.x ?? 0.64) * W));
+  const y = Math.max(0, Math.min(H - h, (o.pip?.y ?? 0.06) * H));
+  return { x, y, w, h };
+}
+
+function drawSlot(g, W, H, label) {
+  g.fillStyle = '#10141a';
+  g.fillRect(0, 0, W, H);
+  const s = Math.min(W, H) / 1080;
+  g.strokeStyle = 'rgba(230,193,122,0.7)';
+  g.setLineDash([18 * s, 12 * s]);
+  g.lineWidth = Math.max(2, 4 * s);
+  g.strokeRect(W * 0.06, H * 0.08, W * 0.88, H * 0.84);
+  g.setLineDash([]);
+  g.fillStyle = '#e6c17a';
+  g.textAlign = 'center';
+  g.font = `600 ${Math.round(46 * s)}px Inter`;
+  g.fillText(label || 'Your clip here', W / 2, H / 2 - 10 * s);
+  g.fillStyle = 'rgba(255,255,255,0.6)';
+  g.font = `400 ${Math.round(28 * s)}px Inter`;
+  g.fillText('Drop a video or photo on this slot', W / 2, H / 2 + 44 * s);
+}
