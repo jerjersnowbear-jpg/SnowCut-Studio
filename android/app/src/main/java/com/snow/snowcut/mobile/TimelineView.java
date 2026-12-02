@@ -11,8 +11,8 @@ final class TimelineView extends View {
  private final Callback cb;private final Paint p=new Paint(3);private final Handler handler=new Handler(Looper.getMainLooper());
  private Project project=new Project();private int selected=-1;private long playhead=0,span=10000;private float zoom=1;
  private int index=-1,mode=0;private float downX,downY;private long oldStart,oldDuration,oldOffset,newStart,newDuration,newOffset;private boolean moved=false,held=false;
- private final Runnable longPress=()->{if(index>=0&&!moved){held=true;cb.edit(index);}};
- TimelineView(Context c,Callback cb){super(c);this.cb=cb;setFocusable(true);setContentDescription("Multitrack timeline. Drag clips to move, drag edges to trim; hold to edit.");}
+ private final Runnable longPress;
+ TimelineView(Context c,Callback cb){super(c);this.cb=cb;longPress=()->{if(index>=0&&!moved){held=true;this.cb.edit(index);}};setFocusable(true);setContentDescription("Multitrack timeline. Drag clips to move, drag edges to trim; hold to edit.");}
  private float dp(float n){return n*getResources().getDisplayMetrics().density;}
  private float header(){return dp(84);}
  private float row(){return dp(52);}
