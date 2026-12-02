@@ -459,15 +459,18 @@ async function pickForSlot(slotId) {
   if (paths.length) await library.importPaths(paths.slice(0, 1), { slot: slotId });
 }
 
-async function addVoiceFile(file) {
+async function addVoiceFile(file, at=preview.time, target=store.project) {
+  if(store.project!==target || trackLocked(store.project,'voice'))throw Error('Voice track locked or project changed. The recording was saved to disk.');
   const [m] = await library.importPaths([file]);
-  if (!m) return;
-  const clip = makeAudioClip(m, preview.time);
+  if (!m) throw Error('Generated audio could not be imported.');
+  if(store.project!==target || trackLocked(store.project,'voice'))throw Error('Project changed or Voice track was locked.');
+  const clip = makeAudioClip(m, at);
   clip.fadeIn = 0.05;
   clip.fadeOut = 0.2;
-  store.update((p) => p.voice.push(clip));
+  if(!store.update((p) => p.voice.push(clip)))throw Error('Could not add the voiceover to the timeline.');
   store.select({ track: 'voice', id: clip.id });
   cleanVoices();
+  return clip;
 }
 
 // ------------------------------------------------------------------ v3 clip actions
@@ -1039,6 +1042,7 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
   menu(r.left, r.bottom + 6, [
     { label: 'New project', icon: 'newdoc', run: newProjectAction },
     { label: 'New from template...', icon: 'sparkle', run: templateDialog },
+    { label:'Text-to-speech studio',icon:'mic',run:()=>inspector.show('narration') },
     { label: 'Open...', icon: 'open', key: 'Ctrl+O', run: () => openProject() },
     '-',
     { label: 'Save', icon: 'save', key: 'Ctrl+S', run: () => save() },

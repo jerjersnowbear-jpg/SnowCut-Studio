@@ -145,3 +145,7 @@ See [LOCAL-AI.md](LOCAL-AI.md) for setup, limits, and upstream model documentati
 ## Project template library
 
 SnowCut 3.6 includes 52 project templates, with 48 new originals across eight categories. Browse by category, aspect ratio or search. See [TEMPLATE-CATALOG.md](TEMPLATE-CATALOG.md) for the full catalog. Replace placeholder media with your own files.
+
+## Text-to-speech studio
+
+Use the Voiceover tab or menu > Text-to-speech studio. Seven built-in Piper voice profiles select existing local English models and a suggested pace: cinematic, documentary, energetic, friendly, warm, conversational and elegant. Preview samples before generating full audio. Each take is placed at the playhead position captured at generation start. Windows installed voices and optional ElevenLabs are also supported. Local models need a first-use download; ElevenLabs sends text to its service and may consume credits. These profiles adjust voice and rate, not synthetic emotion. Generated files, including samples, remain in Videos/SnowCut/Voiceovers.

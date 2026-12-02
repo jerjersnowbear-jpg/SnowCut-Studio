@@ -4,13 +4,14 @@ import { PRESETS, LETTERBOX, lookFunction, applyToImageData, parseCube, matchCol
 import { TITLE_STYLES, TITLE_COLORS, CARD_COLORS, drawTitle, drawTitleCard } from './overlays.js';
 import { groupWords, captionsToTitles, toSrt } from './captions.js';
 import { captionJob } from './exporter.js';
-import { el, icon, fmtTime, clamp, debounce, toast } from './util.js';
+import { el, icon, fmtTime, clamp, debounce, toast, mediaUrl } from './util.js';
 import { renderSmart, filmClipExtras, voicePresetRow, overlayExtras, renderBlur, captionsExtras, titleFontRow, audioExtras } from './inspector3.js';
 
 const TABS = [
   { id: 'look', name: 'Look', icon: 'sparkle' },
   { id: 'titles', name: 'Titles', icon: 'text' },
   { id: 'audio', name: 'Audio', icon: 'volume' },
+  { id: 'narration', name: 'Voiceover', icon: 'mic' },
   { id: 'smart', name: 'Smart', icon: 'wand' },
   { id: 'selected', name: 'Clip', icon: 'film' },
 ];
@@ -215,6 +216,7 @@ export class Inspector {
     if (this.tab === 'look') this.renderLook();
     else if (this.tab === 'titles') this.renderTitles();
     else if (this.tab === 'audio') this.renderAudio();
+    else if (this.tab === 'narration') this.body.append(this.ttsSection());
     else if (this.tab === 'smart') renderSmart(this);
     else this.renderSelected();
     this.body.scrollTop = scroll;
@@ -561,77 +563,90 @@ export class Inspector {
   }
 
   ttsSection() {
-    const s = this.tts;
-    const wrap = sec('Voiceover from text');
-    const voiceSel = el('select', { class: 'field' });
-    const keyRow = el('div', { style: { display: s.engine === 'elevenlabs' ? 'block' : 'none' } });
-    const loadVoices = async () => {
-      voiceSel.replaceChildren(el('option', {}, 'Loading voices...'));
-      try {
-        const list = await window.snow.ttsVoices(s.engine);
-        voiceSel.replaceChildren(...list.map((v) => el('option', { value: v.id }, v.name)));
-        if (!list.length) voiceSel.replaceChildren(el('option', { value: '' }, s.engine === 'windows' ? 'No Windows voices found' : 'No voices'));
-        if (list.find((v) => v.id === s.voice)) voiceSel.value = s.voice;
-        else s.voice = voiceSel.value;
-      } catch (e) {
-        voiceSel.replaceChildren(el('option', { value: '' }, cleanErr(e)));
-      }
+    const s=this.tts;
+    const wrap=sec('Text-to-speech studio');
+    const profiles=[["Cinematic","en_US-hfc_male-medium",0.85,"Deep, measured delivery"],["Documentary","en_GB-alan-medium",0.96,"British narration"],["Energetic","en_US-ryan-high",1.13,"Clear, faster delivery"],["Friendly","en_US-amy-medium",1.03,"Bright delivery"],["Warm","en_US-lessac-medium",0.94,"Warm, relaxed delivery"],["Conversational","en_US-joe-medium",1,"Casual delivery"],["Elegant","en_GB-jenny_dioco-medium",0.92,"British narration"]];
+    const voiceSel=el('select',{class:'field','aria-label':'Narration voice'});
+    const engineSel=el('select',{class:'field','aria-label':'Voice engine'},...[
+      ['piper','Natural local voices (Piper)'],['windows','Installed Windows voices'],['elevenlabs','ElevenLabs (optional cloud)']
+    ].map(([value,label])=>el('option',{value},label)));
+    engineSel.value=s.engine;
+    const keyRow=el('div',{style:{display:s.engine==='elevenlabs'?'block':'none'}});
+    const text=el('textarea',{class:'field',rows:7,placeholder:'Type or paste your narration here…','aria-label':'Narration script',maxlength:20000});
+    text.value=s.text;
+    const summary=el('p',{class:'hint',role:'status'});
+    const info=el('p',{class:'hint',role:'status'});
+    const player=el('audio',{controls:true,preload:'metadata',style:{width:'100%',display:'none'}});
+    let request=0,loading=false;
+    const refresh=()=>{
+      const n=text.value.trim().split(/\s+/).filter(Boolean).length;
+      summary.textContent=n+' words · '+Math.round(n/150*60/(s.rate||1))+'s estimated narration';
+      const disabled=loading||!!s.busy||!voiceSel.value;
+      audition.disabled=disabled;go.disabled=disabled||!text.value.trim();
+      engineSel.disabled=!!s.busy;voiceSel.disabled=loading||!!s.busy;
+      profileButtons.forEach(b=>b.disabled=!!s.busy);
     };
-    voiceSel.addEventListener('change', () => {
-      s.voice = voiceSel.value;
-      localStorage.setItem('snowcut.ttsVoice', s.voice);
-    });
-    const engineSeg = seg([['piper', 'Natural (free)'], ['windows', 'Windows'], ['elevenlabs', 'ElevenLabs']], s.engine, (id) => {
-      s.engine = id;
-      localStorage.setItem('snowcut.tts', id);
-      keyRow.style.display = id === 'elevenlabs' ? 'block' : 'none';
-      loadVoices();
-    });
-    const keyInput = el('input', { class: 'field', type: 'password', placeholder: 'Paste your ElevenLabs API key' });
-    window.snow.hasSecret('elevenlabs').then((has) => (keyInput.placeholder = has ? 'API key saved (paste a new one to replace)' : 'Paste your ElevenLabs API key'));
-    keyRow.append(
-      el('div', { class: 'btn-row', style: { margin: '6px 0' } }, keyInput, el('button', {
-        class: 'btn small',
-        onclick: async () => {
-          await window.snow.setSecret('elevenlabs', keyInput.value.trim());
-          keyInput.value = '';
-          toast('API key saved on this PC (encrypted)', 'ok');
-          loadVoices();
-        },
-      }, 'Save'))
-    );
-    const text = el('textarea', { class: 'field', rows: 4, placeholder: 'Type or paste your script here...' });
-    text.value = s.text;
-    text.addEventListener('input', () => (s.text = text.value));
-    const go = el('button', {
-      class: 'btn small primary',
-      html: `${icon('mic', 14)} Create voiceover`,
-      onclick: async () => {
-        go.disabled = true;
-        try {
-          const file = await window.snow.ttsSpeak({ engine: s.engine, voice: s.voice || voiceSel.value, text: s.text, rate: s.rate });
-          await this.actions.addVoiceFile?.(file);
-          toast('Voiceover added to the Voice track', 'ok');
-        } catch (e) {
-          toast(cleanErr(e), 'error', 7000);
-        } finally {
-          go.disabled = false;
+    async function loadVoices(){
+      const token=++request,engine=s.engine;
+      loading=true;voiceSel.replaceChildren(el('option',{value:''},'Loading voices…'));refresh();
+      try{
+        const list=await window.snow.ttsVoices(engine);
+        if(token!==request)return;
+        voiceSel.replaceChildren(...list.map(v=>el('option',{value:v.id},v.name)));
+        if(!list.length)voiceSel.append(el('option',{value:''},'No voices available'));
+        const wanted=localStorage.getItem('snowcut.ttsVoice.'+engine)||s.voice;
+        voiceSel.value=list.some(v=>v.id===wanted)?wanted:list[0]?.id||'';
+        s.voice=voiceSel.value;
+        info.textContent=list.length?list.length+' voices available':'No voices found for this engine.';
+      }catch(err){if(token!==request)return;voiceSel.replaceChildren(el('option',{value:''},'Voice list unavailable'));info.textContent=cleanErr(err);}
+      finally{if(token===request){loading=false;refresh();}}
+    }
+    voiceSel.addEventListener('change',()=>{s.voice=voiceSel.value;localStorage.setItem('snowcut.ttsVoice.'+s.engine,s.voice);refresh();});
+    function setEngine(engine){s.engine=engine;engineSel.value=engine;localStorage.setItem('snowcut.tts',engine);keyRow.style.display=engine==='elevenlabs'?'block':'none';player.pause();player.style.display='none';return loadVoices();}
+    engineSel.addEventListener('change',()=>setEngine(engineSel.value));
+    const keyInput=el('input',{class:'field',type:'password',placeholder:'ElevenLabs API key'});
+    window.snow.hasSecret('elevenlabs').then(has=>{if(has)keyInput.placeholder='Key saved; paste a replacement if needed';}).catch(()=>{});
+    keyRow.append(el('div',{class:'btn-row'},keyInput,el('button',{class:'btn small',onclick:async()=>{
+      try{await window.snow.setSecret('elevenlabs',keyInput.value.trim());keyInput.value='';await loadVoices();}catch(err){toast(cleanErr(err),'error');}
+    }},'Save key')),hint('Cloud requests send your script to ElevenLabs and may consume paid credits.'));
+    text.addEventListener('input',()=>{s.text=text.value;refresh();});
+    const speed=el('input',{type:'range',min:0.7,max:1.4,step:0.01,value:s.rate,'aria-label':'Narration speed'});
+    const speedLabel=el('output',{},s.rate.toFixed(2)+'x');
+    function setRate(v){s.rate=Number(v);speed.value=s.rate;speedLabel.textContent=s.rate.toFixed(2)+'x';refresh();}
+    speed.addEventListener('input',()=>setRate(speed.value));
+    const profileButtons=profiles.map(([name,id,rate,desc])=>el('button',{class:'btn small voice-profile',title:desc,onclick:async()=>{
+      s.voice=id;localStorage.setItem('snowcut.ttsVoice.piper',id);setRate(rate);await setEngine('piper');
+    }},name));
+    async function generate(previewOnly){
+      if(s.busy||loading||!voiceSel.value)return;
+      const script=previewOnly?(text.value.trim()||'Every great story begins with a single moment.').slice(0,180):text.value.trim();
+      if(!script)return;
+      if(!previewOnly&&trackLocked(store.project,'voice'))return toast('Unlock the Voice track first.','error');
+      if(s.engine==='elevenlabs'&&!window.confirm('Send this text to ElevenLabs? This may use paid credits.'))return;
+      const target=store.project,at=this.preview.time;
+      s.busy=true;player.pause();this.preview.pause();refresh();
+      info.textContent=previewOnly?'Generating voice sample…':'Generating narration…';
+      try{
+        const file=await window.snow.ttsSpeak({engine:s.engine,voice:voiceSel.value,text:script,rate:s.rate});
+        if(previewOnly){player.src=mediaUrl(file);player.style.display='block';info.textContent='Sample ready. Press play to listen.';}
+        else{
+          if(store.project!==target)throw Error('Project changed during generation. The audio was saved to your Voiceovers folder.');
+          await this.actions.addVoiceFile?.(file,at,target);
+          info.textContent='Narration added to Voice track.';toast('Voiceover added','ok');
         }
-      },
-    });
-    wrap.append(
-      engineSeg,
-      el('div', { style: { height: '8px' } }),
-      keyRow,
-      el('div', { class: 'row two' }, el('label', {}, 'Voice'), voiceSel),
-      text,
-      slider({ label: 'Speed', min: 0.7, max: 1.4, value: s.rate, fmt: (v) => `${v.toFixed(2)}x`, def: 1, onInput: (v) => (s.rate = v) }),
-      el('div', { class: 'btn-row' }, go),
-      status('tts'),
-      hint('Natural voices run offline on your PC (each voice downloads once, about 60 MB). Windows voices are built in. ElevenLabs uses your own account. The audio lands on the Voice track at the playhead.')
-    );
-    loadVoices();
-    return wrap;
+      }catch(err){info.textContent=cleanErr(err);toast(cleanErr(err),'error',7000);}
+      finally{s.busy=false;refresh();}
+    }
+    const audition=el('button',{class:'btn small',onclick:()=>generate.call(this,true)},'Preview voice');
+    const go=el('button',{class:'btn small primary',onclick:()=>generate.call(this,false)},'Generate & add');
+    wrap.append(hint('Pick a voice profile or choose a specific narrator. Each generated take is a separate editable audio clip.'),
+      el('div',{class:'voice-profiles'},profileButtons),
+      el('div',{class:'row two'},el('label',{},'Engine'),engineSel),keyRow,
+      el('div',{class:'row two'},el('label',{},'Voice'),voiceSel),text,summary,
+      el('div',{class:'row'},el('label',{},'Speed'),speed,speedLabel),
+      el('div',{class:'btn-row'},audition,go),player,info,status('tts'),
+      hint('Local voices download on first use, then work offline. Voice previews and full recordings are saved in your local Voiceovers folder. Profiles select a voice and speed, not an emotion model.'));
+    loadVoices();return wrap;
   }
 
   // ------------------------------------------------------------ SELECTED

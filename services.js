@@ -270,13 +270,28 @@ async function listVoices(engine) {
   return [];
 }
 
+function normalizeSpeech({engine,voice,text,rate=1}){
+  if(!['piper','windows','elevenlabs'].includes(engine))throw Error('Unknown voice engine');
+  text=String(text||'').trim();
+  if(!text)throw Error('Type the words you want spoken first.');
+  if(text.length>20000)throw Error('Use 20,000 characters or fewer per narration.');
+  voice=String(voice||'');
+  if(engine==='piper'){
+    voice=voice||PIPER_VOICES[0].id;
+    if(!PIPER_VOICES.some(v=>v.id===voice))throw Error('Select a supported local voice.');
+  }
+  if(engine==='elevenlabs'&&!/^[A-Za-z0-9_-]{1,128}$/.test(voice))throw Error('Select an ElevenLabs voice.');
+  if(engine==='windows'&&voice.length>200)throw Error('Invalid Windows voice.');
+  rate=Number(rate);if(!Number.isFinite(rate))rate=1;
+  return {engine,voice,text,rate:Math.max(0.7,Math.min(1.4,rate))};
+}
+
 async function speak({ engine, voice, text, rate = 1 }, progress = () => {}) {
-  text = String(text || '').trim();
-  if (!text) throw new Error('Type the words you want spoken first.');
+  ({engine,voice,text,rate}=normalizeSpeech({engine,voice,text,rate}));
   const dir = voiceDir();
   await fsp.mkdir(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  const base = path.join(dir, `${safeName(text)} ${stamp}`);
+  const base = path.join(dir, `${safeName(text)} ${stamp} ${crypto.randomBytes(4).toString('hex')}`);
   if (engine === 'windows') {
     if (!isWin) throw new Error('Windows voices are only available on Windows.');
     const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'snowcut-tts-'));
@@ -540,6 +555,7 @@ module.exports = {
   whisperStatus,
   transcribe,
   listVoices,
+  normalizeSpeech,
   speak,
   setSecret,
   getSecret,
