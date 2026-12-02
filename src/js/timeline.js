@@ -1,15 +1,15 @@
 // Timeline: Titles, Overlay, Film (magnetic), Voice and Music lanes with drag,
 // trim, reorder, snapping (edges, playhead, markers, beats), transitions,
 // template slots, volume curves, markers and multi-select.
-import { store, filmTiming, aDur, ovDur, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, makeMarker, makeSfxClip, TRANSITIONS } from './store.js';
+import { store, filmTiming, projectDuration, stackRows, aDur, ovDur, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, makeMarker, makeSfxClip, TRANSITIONS } from './store.js';
 import { el, fmtTime, clamp, icon } from './util.js';
 import { keyTimes, CAMERA_PROPS, OVERLAY_PROPS } from './keys.js';
 
 const TRACKS = [
   { id: 'titles', name: 'Titles', icon: 'text', h: 40 },
   { id: 'blur', name: 'Privacy', icon: 'eye', h: 30 },
-  { id: 'overlay', name: 'Overlay', icon: 'photo', h: 44 },
-  { id: 'film', name: 'Film', icon: 'film', h: 72 },
+  { id: 'overlay', name: 'Film layers', icon: 'photo', h: 44 },
+  { id: 'film', name: 'Main film', icon: 'film', h: 72 },
   { id: 'voice', name: 'Voice', icon: 'mic', h: 52 },
   { id: 'music', name: 'Music', icon: 'music', h: 52 },
   { id: 'sfx', name: 'SFX', icon: 'bolt', h: 38 },
@@ -57,7 +57,12 @@ export class Timeline {
 
   build() {
     const heads = el('div', { class: 'tl-heads' }, el('div', { class: 'tl-head ruler-head' }));
-    for (const t of TRACKS) heads.append(el('div', { class: `tl-head t-${t.id}`, style: { height: `${t.h}px` }, html: `${icon(t.icon, 16)}<span>${t.name}</span>` }));
+    this.heads = {};
+    for (const t of TRACKS) {
+      const head = el('div', { class: `tl-head t-${t.id}`, style: { height: `${t.h}px` }, title: t.id === 'overlay' ? 'Drop additional videos or images here at any time.' : t.name, html: `${icon(t.icon,16)}<span>${t.name}</span>` });
+      this.heads[t.id] = head;
+      heads.append(head);
+    }
     this.scroll = el('div', { class: 'tl-scroll' });
     this.content = el('div', { class: 'tl-content' });
     this.rulerCanvas = el('canvas', { class: 'tl-ruler' });
@@ -90,7 +95,7 @@ export class Timeline {
           const t = (this.scroll.scrollLeft + x) / this.pps;
           this.setZoom(this.pps * (e.deltaY < 0 ? 1.15 : 1 / 1.15), false);
           this.scroll.scrollLeft = t * this.pps - x;
-        } else if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.shiftKey) {
+        } else if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.shiftKey) {
           this.scroll.scrollLeft += e.deltaY;
           e.preventDefault();
         }
@@ -276,7 +281,7 @@ export class Timeline {
     // Overlay lane
     const ovl = this.lanes.overlay;
     ovl.replaceChildren();
-    if (!p.overlay.length) ovl.append(el('div', { class: 'lane-empty' }, 'B-roll and picture in picture: drop clips here to layer them over the film'));
+    if (!p.overlay.length) ovl.append(el('div', { class: 'lane-empty' }, 'Drop extra films, photos, overlays or picture-in-picture here. Overlaps stack automatically.'));
     for (const o of p.overlay) {
       const m = store.mediaById(o.mediaId);
       const d = ovDur(o);
@@ -285,7 +290,7 @@ export class Timeline {
           'div',
           { class: `clip overlay${isSel('overlay', o.id) ? ' sel' : ''}${m && m.offline ? ' offline' : ''}`, 'data-id': o.id, 'data-track': 'overlay', style: { left: `${o.start * pps}px`, width: `${Math.max(6, d * pps)}px` } },
           el('div', { class: 'clip-thumbs', style: m?.thumb ? { backgroundImage: `url("${m.thumb}")` } : {} }),
-          el('div', { class: 'clip-label' }, el('span', { class: 'tag' }, o.key?.color ? 'KEYED' : o.mode === 'pip' ? 'PIP' : 'B-ROLL'), el('span', { class: 'name' }, m ? m.name : 'Missing media'), el('span', { class: 'dur' }, fmtTime(d))),
+          el('div', { class: 'clip-label' }, el('span', { class: 'tag' }, o.key?.color ? 'KEYED' : o.mode === 'pip' ? 'PIP' : 'FILM LAYER'), el('span', { class: 'name' }, m ? m.name : 'Missing media'), el('span', { class: 'dur' }, fmtTime(d))),
           keyDiamonds(o, OVERLAY_PROPS, pps),
           el('div', { class: 'h h-l' }),
           el('div', { class: 'h h-r' })
@@ -367,12 +372,20 @@ export class Timeline {
         )
       );
     }
-    if (timing.total > 0) {
-      for (const lane of Object.values(this.lanes)) {
-        lane.append(el('div', { class: 'end-mark', style: { left: `${timing.total * pps}px` } }));
-        if (lane !== this.lanes.film) lane.append(el('div', { class: 'beyond', style: { left: `${timing.total * pps}px` }, title: 'After the end of your film: not included in the export' }));
+    for (const track of TRACKS) {
+      if (track.id === 'film') continue;
+      const lane = this.lanes[track.id];
+      const {rows,count} = stackRows(p[track.id] || [], item => itemDur(track.id,item));
+      lane.style.height = this.heads[track.id].style.height = `${count * track.h}px`;
+      this.heads[track.id].querySelector('span').textContent = track.name + (count > 1 ? ' ×' + count : '');
+      for (const node of lane.querySelectorAll('.clip[data-id]')) {
+        node.style.top = `${(rows.get(node.dataset.id) || 0) * track.h + 5}px`;
+        node.style.bottom = 'auto';
+        node.style.height = `${track.h - 10}px`;
       }
     }
+    const projectEnd = projectDuration(p);
+    if (projectEnd > 0) for (const lane of Object.values(this.lanes)) lane.append(el('div',{class:'end-mark',style:{left:`${projectEnd * pps}px`}}));
     // Markers
     this.markerLayer.replaceChildren();
     for (const k of p.markers) {
@@ -451,7 +464,7 @@ export class Timeline {
       if (major) g.fillText(fmtTime(t), x + 4, 12);
     }
     g.stroke();
-    const total = filmTiming(store.project.film).total;
+    const total = projectDuration(store.project);
     if (total > 0) {
       const x = (total - t0) * this.pps;
       g.fillStyle = 'rgba(230,193,122,0.8)';
@@ -682,17 +695,19 @@ export class Timeline {
           } else {
             const m = store.mediaById(it.mediaId);
             const maxOut = m?.duration || o.out;
+            const rate = d.track === 'overlay' ? (o.speed || 1) : 1;
             if (d.handle === 'l') {
-              const s = this.snapTime(o.start + clamp(dt, Math.max(-o.in, -o.start), o.out - o.in - 0.2), d.id);
+              const lo = Math.max(-o.in / rate,-o.start), hi = (o.out-o.in-0.05)/rate;
+              const s = this.snapTime(o.start + clamp(dt,lo,hi),d.id);
               snappedAt = s.snapped;
-              const delta = clamp(s.t - o.start, Math.max(-o.in, -o.start), o.out - o.in - 0.2);
+              const delta = clamp(s.t-o.start,lo,hi);
               it.start = o.start + delta;
-              it.in = o.in + delta;
+              it.in = o.in + delta * rate;
               if (o.env?.length) it.env = o.env.map((pt) => ({ ...pt, t: pt.t - delta })).filter((pt) => pt.t >= -0.01);
             } else {
-              const s = this.snapTime(o.start + (o.out - o.in) + dt, d.id);
+              const s = this.snapTime(o.start + (o.out - o.in) / rate + dt, d.id);
               snappedAt = s.snapped;
-              it.out = clamp(o.in + (s.t - o.start), o.in + 0.2, maxOut);
+              it.out = clamp(o.in + (s.t - o.start) * rate, o.in + 0.05, maxOut);
             }
           }
         },

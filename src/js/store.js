@@ -134,7 +134,25 @@ export function speedAt(c, t) {
 export const clipIsRamped = isRamp;
 
 export const aDur = (c) => Math.max(0.05, c.out - c.in);
-export const ovDur = (o) => (o.kind === 'video' ? Math.max(0.05, o.out - o.in) : Math.max(0.05, o.dur || 0));
+export const ovDur = o => clipDur(o);
+export function projectDuration(p) {
+  let end = filmTiming(p.film || []).total;
+  for (const track of ['overlay','titles','blur','voice','music','sfx']) for (const item of p[track] || []) {
+    const d = track === 'overlay' ? ovDur(item) : track === 'titles' || track === 'blur' ? item.dur : aDur(item);
+    end = Math.max(end, (item.start || 0) + d);
+  }
+  return end;
+}
+export function stackRows(items, duration) {
+  const ends = [], rows = new Map();
+  for (const item of [...items].sort((a,b) => a.start-b.start)) {
+    let row = ends.findIndex(end => end <= item.start + 0.000001);
+    if (row < 0) row = ends.length;
+    ends[row] = item.start + duration(item);
+    rows.set(item.id, row);
+  }
+  return { rows, count: Math.max(1, ends.length) };
+}
 
 /** Gain of a volume envelope at local time t (1 if none). */
 export function envAt(env, t) {
@@ -445,6 +463,7 @@ export function makeOverlay(media, start, mode = 'pip') {
     start: Math.max(0, start || 0),
     in: 0,
     mode,
+    speed: 1,
     fit: 'fill',
     frame: { x: 0.5, y: 0.5, zoom: 1 },
     pip: { x: 0.64, y: 0.06, w: 0.32 },
@@ -456,7 +475,7 @@ export function makeOverlay(media, start, mode = 'pip') {
     color: { ...NO_COLOR },
   };
   if (o.kind === 'image') o.dur = 4;
-  else o.out = Math.min(media.duration || 5, 8);
+  else o.out = mode === 'full' ? (media.duration || 5) : Math.min(media.duration || 5, 8);
   return o;
 }
 

@@ -1,4 +1,4 @@
-import { store, newProject, filmTiming, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip, makeFilmClip, clipDur, srcDur } from './store.js';
+import { store, newProject, filmTiming, projectDuration, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip, makeFilmClip, clipDur, srcDur } from './store.js';
 import { Preview } from './preview.js';
 import { Timeline } from './timeline.js';
 import { Library } from './library.js';
@@ -152,8 +152,9 @@ function split() {
           b.dur = a.dur - local;
           a.dur = local;
         } else {
-          b.in = a.in + local;
-          a.out = a.in + local;
+          const offset = local * (a.speed || 1);
+          b.in = a.in + offset;
+          a.out = a.in + offset;
         }
         if (sel.track === 'blur' && a.pts) {
           const at = blurPosAtLocal(a, local);
@@ -212,7 +213,7 @@ function deleteSelected() {
     if (p.film[0]) p.film[0].transition = { type: 'none', dur: 1 };
   });
   store.select(null);
-  preview.seek(Math.min(preview.time, filmTiming(store.project.film).total));
+  preview.seek(Math.min(preview.time, projectDuration(store.project)));
 }
 
 function duplicate() {
@@ -277,7 +278,7 @@ async function renameMarker(id) {
   if (name != null) store.update((p) => (p.markers.find((x) => x.id === id).label = name.trim()));
 }
 function jumpMarker(dir) {
-  const ts = [...store.project.markers.map((k) => k.t), 0, filmTiming(store.project.film).total].sort((a, b) => a - b);
+  const ts = [...store.project.markers.map((k) => k.t), 0, projectDuration(store.project)].sort((a, b) => a - b);
   const now = preview.time;
   const next = dir > 0 ? ts.find((t) => t > now + 0.01) : [...ts].reverse().find((t) => t < now - 0.01);
   if (next != null) preview.seek(next);
@@ -1097,11 +1098,11 @@ resizer.addEventListener('pointerdown', (e) => {
 let lastAspect = store.project.aspect;
 function refreshChrome() {
   const p = store.project;
-  const total = filmTiming(p.film).total;
+  const total = projectDuration(p);
   tcTotal.textContent = fmtTime(total);
   undoBtn.disabled = !store.undoStack.length;
   redoBtn.disabled = !store.redoStack.length;
-  $('#stageEmpty').classList.toggle('show', !p.film.length && !p.titles.length);
+  $('#stageEmpty').classList.toggle('show', !p.film.length && !p.titles.length && !p.overlay.length);
   if (nameInput !== document.activeElement) nameInput.value = p.name;
   if (p.aspect !== lastAspect) {
     lastAspect = p.aspect;

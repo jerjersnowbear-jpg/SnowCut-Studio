@@ -2,7 +2,7 @@
 // the timeline, mixes their audio with Web Audio (with level meters), and
 // draws the picture through the WebGL compositor plus a 2D overlay layer
 // (vignette, letterbox, titles, watermark, fades).
-import { store, filmTiming, aDur, ovDur, localToSrc, srcToLocal, speedAt, clipIsRamped, envAt, frameSize } from './store.js';
+import { store, filmTiming, projectDuration, aDur, ovDur, localToSrc, srcToLocal, speedAt, clipIsRamped, envAt, frameSize } from './store.js';
 import { Compositor, placeRect, motionWindow, applyWindow } from './gl.js';
 import { bakeLut, isIdentity, parseCube, lutKey } from './looks.js';
 import { letterboxBar } from './looks.js';
@@ -188,7 +188,7 @@ export class Preview {
 
   // ------------------------------------------------------------ transport
   total() {
-    return filmTiming(store.project.film).total;
+    return projectDuration(store.project);
   }
   ensureAudio() {
     if (this.ctx) return;
@@ -426,7 +426,7 @@ export class Preview {
     this.lastTick = now;
     const project = store.project;
     const timing = filmTiming(project.film);
-    const total = timing.total;
+    const total = projectDuration(project);
 
     if (this.playing) {
       let t = this.playStartTime + ((now - this.playStartWall) / 1000) * this.rate;
@@ -506,7 +506,7 @@ export class Preview {
       const isActive = time >= o.start && time < o.start + d;
       if (isActive) ovActive.push({ o, rec, m, d });
       if (rec.media) {
-        this.syncMedia(rec, (o.in || 0) + Math.max(0, time - o.start), isActive);
+        this.syncMedia(rec, (o.in || 0) + localToSrc(o, Math.max(0,time-o.start)), isActive, speedAt(o,Math.max(0,time-o.start)));
         this.setGain(rec, isActive && audible ? (o.volume || 0) * master : 0);
       }
     }
@@ -763,7 +763,7 @@ export class Preview {
     const W = this.W;
     const H = this.H;
     const look = store.project.look;
-    const baseSig = JSON.stringify([t.text, t.sub, t.style, t.color, t.size, t.font, look.letterbox, W, H]);
+    const baseSig = JSON.stringify([t.text, t.sub, t.style, t.color, t.size, t.font, t.offsetX, t.offsetY, look.letterbox, W, H]);
     if (t.style === 'credits' || t.anim === 'credits') {
       let c = this.titleCache.get(t.id);
       if (!c || c.sig !== baseSig) {

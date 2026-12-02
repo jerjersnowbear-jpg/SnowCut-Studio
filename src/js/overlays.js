@@ -140,6 +140,7 @@ function drawTitleInner(ctx, W, H, t, look, alpha = 1, opts = {}) {
   const subFull = (t.sub || '').trim();
   const lines = text ? text.split(/\n/) : [];
   ctx.save();
+  ctx.translate((t.offsetX || 0) * W, (t.offsetY || 0) * H);
   // While typing, the second line waits until the main text is complete.
   const sub = typing ? '' : subFull;
   ctx.globalAlpha = alpha;

@@ -428,3 +428,7 @@ pre.chapters { background: #0f1217; border: 1px solid #262c36; border-radius: 8p
 .fb-box { margin-top: 16px; padding-top: 12px; border-top: 1px solid #262c36; }
 .extra-shapes { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
 .brandkit .swatch.custom input { opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+
+/* Multitrack timeline */
+.tl-heads,.tl-content { align-self:start; }
+.tl-head.t-overlay span { line-height:1.2; }

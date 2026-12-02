@@ -374,7 +374,7 @@ function buildPlan(job) {
   let v = vCur;
   (job.overlays || []).forEach((o, j) => {
     if (!(o.dur > 0) || o.start >= T) return;
-    const idx = o.kind === 'image' ? addInput(['-loop', '1', '-framerate', String(fps), '-t', n(o.dur), '-i', o.path]) : addInput(['-ss', n(o.in || 0), '-t', n(o.dur), '-i', o.path]);
+    const idx = clipInput(o);
     if (!audioOnly) {
       const pf = o.hdr ? 'rgb48le' : 'rgb24';
       const lut = o.lut ? `,lut3d=file=${o.lut}:interp=tetrahedral` : '';
@@ -412,7 +412,7 @@ function buildPlan(job) {
         pre = `${framingChain(o, W, H, `o${j}`, pf)},setsar=1,fps=${fps}${colorAndKey}`;
       }
       // Mask: multiply the alpha with a feathered shape image.
-      let src = `[${idx}:v]setpts=PTS-STARTPTS,${pre}`;
+      let src = `[${idx}:v]setpts=PTS-STARTPTS,${o.kind === 'video' ? speedChain(o) : ''}${pre}`;
       if (o.mask) {
         const mi = addInput(['-loop', '1', '-framerate', String(fps), '-t', n(o.dur + 1), '-i', o.mask]);
         graph.push(`${src},split[om${j}c][om${j}a]`);
@@ -438,7 +438,8 @@ function buildPlan(job) {
     }
     if (o.audio && o.hasAudio && o.kind === 'video') {
       const ms = Math.round(o.start * 1000);
-      graph.push(`[${idx}:a]${AFMT},asetpts=PTS-STARTPTS,volume=${n(o.audio.volume ?? 1)},atrim=end=${n(o.dur)}${ms > 0 ? `,adelay=${ms}|${ms}` : ''}[oa${j}]`);
+      const tempo = atempoChain(o.speed || 1);
+      graph.push(`[${idx}:a]${AFMT},asetpts=PTS-STARTPTS,volume=${n(o.audio.volume ?? 1)}${tempo ? ',' + tempo : ''},atrim=end=${n(o.dur)}${ms > 0 ? `,adelay=${ms}|${ms}` : ''}[oa${j}]`);
       overlayAudio.push(`oa${j}`);
     }
   });

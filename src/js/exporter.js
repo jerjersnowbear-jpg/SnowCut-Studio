@@ -1,5 +1,5 @@
 // Export dialog (with presets) and the render-job builder.
-import { store, filmTiming, aDur, ovDur, srcDur, clipDur, frameSize, ASPECTS } from './store.js';
+import { store, filmTiming, projectDuration, aDur, ovDur, srcDur, clipDur, frameSize, ASPECTS } from './store.js';
 import { bakeLut, isIdentity, lutToCube, lutKey, letterboxBar } from './looks.js';
 import { drawFrame, frameNeeded, drawTitle, drawTitleCard, drawCredits, titleChars, typeRate, watermarkRect } from './overlays.js';
 import { pipBox, pipBoxAt, colorFor } from './preview.js';
@@ -66,7 +66,8 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
   const captionsAsFile = p.captions?.mode === 'file';
   const capLang = p.captions?.lang || '';
   const timing = filmTiming(p.film);
-  if (!timing.items.length) throw new Error('Your Film track is empty. Add some clips first.');
+  const total = projectDuration(p);
+  if (total <= 0) throw new Error('Your timeline is empty. Add some clips first.');
   const missing = [];
   const files = {};
   const lutNames = new Map();
@@ -106,6 +107,12 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     else clips.push({ ...common, kind: 'image', path: m.path, in: 0 });
   }
 
+  const tail = total - timing.total;
+  if (tail > 0.0001) {
+    const name = 'timeline_black.png';
+    files[name] = canvasPng(light?16:W,light?16:H,g=>{g.fillStyle='#000';g.fillRect(0,0,light?16:W,light?16:H);});
+    clips.push({kind:'image',path:name,in:0,dur:tail,fit:'fill',transition:{type:'none'},lut:null});
+  }
   const overlays = [];
   for (const o of p.overlay) {
     const m = store.mediaById(o.mediaId);
@@ -115,7 +122,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     }
     const d = ovDur(o);
     const color = colorFor(o, m, true);
-    const out = { kind: o.kind, path: m.path, in: o.in || 0, dur: d, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 ? { volume: o.volume } : null };
+    const out = { kind: o.kind, path: m.path, in: o.in || 0, dur: d, srcDur: o.kind === 'video' ? srcDur(o) : d, speed: o.speed || 1, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 ? { volume: o.volume } : null };
     const K = o.keys || {};
     out.keys = {};
     if (K.opacity?.length) out.keys.opacity = K.opacity;
@@ -168,7 +175,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
   // Privacy blur boxes, in pixels and timeline seconds.
   const blurs = [];
   (p.blur || []).forEach((bl, j) => {
-    if (!(bl.dur > 0) || bl.start >= timing.total) return;
+    if (!(bl.dur > 0) || bl.start >= total) return;
     let pts = (bl.pts || []).map((q) => ({ t: bl.start + q.t, x: q.x, y: q.y, s: 1 }));
     if (other) {
       // Blur boxes are placed on the project's picture: follow the same spot
@@ -232,11 +239,11 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
       frame = 'frame.png';
     }
     p.titles
-      .filter((t) => t.start < timing.total && t.dur > 0 && !(captionsAsFile && t.caption))
+      .filter((t) => t.start < total && t.dur > 0 && !(captionsAsFile && t.caption))
       .map((t) => (t.caption && capLang && t.tr?.[capLang] != null ? { ...t, text: t.tr[capLang] } : t))
       .sort((a, b) => a.start - b.start)
       .forEach((t, i) => {
-        const dur = Math.min(t.dur, timing.total - t.start);
+        const dur = Math.min(t.dur, total - t.start);
         if (t.style === 'credits' || t.anim === 'credits') {
           const c = drawCredits(W, H, t);
           files[`credits_${i}.png`] = c.toDataURL('image/png');
@@ -281,7 +288,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     fadeOut: p.fadeOut || 0,
     output: { path: outPath, preset: q.preset, crf: q.crf, audioBitrate: q.ab, profile: q.profile, maxrate: q.maxrate, bufsize: q.bufsize },
   };
-  return { job, files, total: timing.total, slots };
+  return { job, files, total, slots };
 }
 
 /** Make sure stabilized clips and cleaned voice files exist before export. */
@@ -329,7 +336,7 @@ export class ExportDialog {
       this.host.replaceChildren(this.veil);
       return;
     }
-    const total = filmTiming(store.project.film).total;
+    const total = projectDuration(store.project);
     if (total <= 0) {
       toast('Add clips to the Film track before exporting.', 'error');
       return;
@@ -381,7 +388,7 @@ export class ExportDialog {
 
   renderSettings() {
     const p = store.project;
-    const total = filmTiming(p.film).total;
+    const total = projectDuration(p);
     const { pr, W, H } = this.settings();
     const slots = p.film.filter((c) => c.kind === 'slot').length;
     const warn = [];

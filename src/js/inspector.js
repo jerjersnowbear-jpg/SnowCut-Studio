@@ -737,7 +737,12 @@ export class Inspector {
       }
       textSec.append(el('div', { class: 'row two' }, el('label', {}, 'Background'), bgs));
     }
-    return [textSec, sec('Style', styles)];
+    const position = sec('Title position',
+      hint('Move the whole title relative to its preset. Negative moves left/up; positive moves right/down.'),
+      slider({label:'Horizontal offset',min:-1,max:1,step:0.005,value:src.offsetX||0,fmt:pct,def:0,onInput:v=>upd(p=>(getT(p).offsetX=v),`title-x-${t.id}`)}),
+      slider({label:'Vertical offset',min:-1,max:1,step:0.005,value:src.offsetY||0,fmt:pct,def:0,onInput:v=>upd(p=>(getT(p).offsetY=v),`title-y-${t.id}`)}),
+      el('button',{class:'btn small',onclick:()=>{upd(p=>{const x=getT(p);x.offsetX=0;x.offsetY=0;},'title-pos-reset');this.render();}},'Reset position'));
+    return [textSec,...(src.style==='credits'?[]:[position]),sec('Style',styles)];
   }
 
   renderSelected() {
@@ -969,6 +974,11 @@ export class Inspector {
         hint(o.mode === 'pip' ? 'A smaller window on top of your film, like a reaction or a second angle.' : 'Covers the film for a moment while its sound keeps playing. Perfect for cutaways over an interview.')
       )
     );
+    this.body.append(sec('Layer order',
+      hint('Front layers cover back layers. Use picture-in-picture or opacity to see multiple clips.'),
+      el('div',{class:'btn-row'},
+        el('button',{class:'btn small',onclick:()=>{store.update(p=>{const k=p.overlay.findIndex(x=>x.id===o.id);if(k>0)p.overlay.unshift(...p.overlay.splice(k,1));});this.render();}},'Send to back'),
+        el('button',{class:'btn small',onclick:()=>{store.update(p=>{const k=p.overlay.findIndex(x=>x.id===o.id);if(k>=0&&k<p.overlay.length-1)p.overlay.push(...p.overlay.splice(k,1));});this.render();}},'Bring to front'))));
     if (o.mode === 'pip') {
       const pip = { x: 0.64, y: 0.06, w: 0.32, ...(o.pip || {}) };
       const setPip = (k) => (v) => upd((pp) => (get(pp).pip = { ...pip, ...(get(pp).pip || {}), [k]: v }), `pip-${k}`);
@@ -1013,13 +1023,14 @@ export class Inspector {
     const timing = sec('Timing', el('div', { class: 'row two' }, el('label', {}, 'Starts at'), numField(o.start, 0.1, 0, 36000, (v) => upd((pp) => (get(pp).start = v), 'ost'))));
     if (o.kind === 'video') {
       timing.append(
+        slider({label:'Playback speed',min:0.25,max:4,step:0.05,value:o.speed||1,fmt:v=>`${v.toFixed(2)}x`,def:1,onInput:v=>upd(pp=>(get(pp).speed=v),'ospeed')}),
         el('div', { class: 'row two' }, el('label', {}, 'Start in file'), numField(o.in || 0, 0.1, 0, (m?.duration || o.out) - 0.2, (v) => upd((pp) => {
           const c = get(pp);
           const len = c.out - c.in;
           c.in = v;
           c.out = Math.min(m?.duration || v + len, v + len);
         }, 'oin'))),
-        el('div', { class: 'row two' }, el('label', {}, 'Duration'), numField(ovDur(o), 0.1, 0.2, (m?.duration || 9999) - (o.in || 0), (v) => upd((pp) => (get(pp).out = get(pp).in + v), 'odur')))
+        el('div', { class: 'row two' }, el('label', {}, 'Duration'), numField(ovDur(o),0.1,0.05,((m?.duration||9999)-(o.in||0))/(o.speed||1),v=>upd(pp=>{const x=get(pp);x.out=Math.min(m?.duration||Infinity,x.in+v*(x.speed||1));},'odur')))
       );
       if (m?.hasAudio) timing.append(slider({ label: 'Its sound', min: 0, max: 1.5, value: o.volume || 0, fmt: (v) => (v ? pct(v) : 'Muted'), def: 0, onInput: (v) => upd((pp) => (get(pp).volume = v), 'ovol') }));
     } else timing.append(el('div', { class: 'row two' }, el('label', {}, 'Duration'), numField(o.dur, 0.5, 0.5, 600, (v) => upd((pp) => (get(pp).dur = v), 'odur'))));
