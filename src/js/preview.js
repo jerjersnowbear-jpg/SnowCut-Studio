@@ -22,6 +22,7 @@ const hexRgba = (hex, a = 1) => {
 /** Which file plays for a clip: stabilized copy, cleaned voice, proxy or original. */
 export function sourceFor(media, clip, track) {
   if (!media) return null;
+  if (media.alpha) return media.path;
   if (track === 'film' && clip?.stabilize && media.stab) return media.stab;
   if ((track === 'film' || track === 'overlay') && resolveInput(clip?.color?.input, media) && media.rawProxy) return media.rawProxy;
   if (track === 'voice') {
@@ -630,7 +631,7 @@ export class Preview {
         overlays.push({ source, slot: `ov_${o.id}`, outer, inner, edge: hexRgba(o.border?.color, b > 0 ? 1 : 0), opacity, lut, key, mask });
       } else {
         const mask = o.mask ? { source: this.maskCanvas(o, W, H), mode: 'frame' } : null;
-        overlays.push({ source, slot: `ov_${o.id}`, outer: [0, 0, 1, 1], inner: placeRect(w, h, W, H, o.fit, o.frame), edge: [0, 0, 0, 1], opacity, lut, key, mask });
+        overlays.push({ source, slot: `ov_${o.id}`, outer: [0, 0, 1, 1], inner: placeRect(w, h, W, H, o.fit, o.frame), edge: [0, 0, 0, m.alpha ? 0 : 1], opacity, lut, key, mask });
       }
     }
     if (leak && leak.alpha > 0) {

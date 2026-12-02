@@ -116,7 +116,7 @@ export class Library {
       }
       let m = store.media.find((x) => x.path === p);
       if (!m) {
-        m = { id: uid('m'), path: p, name: basename(p), kind, status: 'loading', duration: 0 };
+        m = { id: uid('m'), path: p, name: basename(p), kind, status: 'loading', duration: 0, alpha: /[\\/]ai-media[\\/].*[\\/]cutout\.(png|webm)$/i.test(p) };
         store.media.push(m);
         store.emit({ kind: 'media' });
         await this.prepare(m);
@@ -173,6 +173,7 @@ export class Library {
       const ok = await canPlay(m.path, m.kind);
       if (!ok) {
         if (m.kind === 'image') throw new Error('This photo format cannot be shown. Try JPG or PNG.');
+        if(m.alpha || /[\\/]ai-media[\\/].*[\\/]cutout\.webm$/i.test(m.path))throw Error('This transparent VP9 cutout requires native VP9 alpha playback.');
         m.status = 'optimizing';
         m.progress = 0;
         store.emit({ kind: 'media' });

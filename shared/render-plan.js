@@ -160,7 +160,7 @@ function framingChain(c, W, H, id, pf = 'rgb24') {
     // Unknown source size: classic centered framing.
     return fit === 'fill'
       ? `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,format=${pf},crop=${W}:${H}`
-      : `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=lanczos,format=${pf},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`;
+      : `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=lanczos,format=${pf},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=${pf==='rgba'?'black@0':'black'}`;
   }
   const s = (fit === 'fill' ? Math.max(W / w, H / h) : Math.min(W / w, H / h)) * zoom;
   const sw = even(w * s);
@@ -183,7 +183,7 @@ function framingChain(c, W, H, id, pf = 'rgb24') {
   const ch = Math.min(sh - cy, H - Math.max(0, py));
   let chain = `scale=${sw}:${sh}:flags=lanczos,format=${pf}`;
   if (cx > 0 || cy > 0 || cw < sw || ch < sh) chain += `,crop=${cw}:${ch}:${cx}:${cy}`;
-  if (cw < W || ch < H) chain += `,pad=${W}:${H}:${Math.max(0, px)}:${Math.max(0, py)}:color=black`;
+  if (cw < W || ch < H) chain += `,pad=${W}:${H}:${Math.max(0, px)}:${Math.max(0, py)}:color=${pf==='rgba'?'black@0':'black'}`;
   return chain;
 }
 
@@ -193,7 +193,7 @@ function motionChain(c, W, H, fps) {
   if (hasKeys(K, 'zoom') || hasKeys(K, 'px') || hasKeys(K, 'py')) {
     // Keyframed camera: zoom >= 1 and a pan position 0..1 on each axis.
     const tv = `(on/${fps})`;
-    const z = keyExpr((K.zoom || []).map((p) => ({ t: p.t, v: Math.max(1, Math.min(4, p.v)) })), tv) || '1';
+    const z = keyExpr((K.zoom || []).map((p) => ({ ...p, v: Math.max(1, Math.min(4, p.v)) })), tv) || '1';
     const px = keyExpr(K.px, tv) || '0.5';
     const py = keyExpr(K.py, tv) || '0.5';
     return (
@@ -253,6 +253,14 @@ function speedChain(c) {
   return '';
 }
 
+function encoderArgs(out={}) {
+  const q = Math.round(Math.max(0,Math.min(51,Number(out.crf??18))));
+  if(out.encoder==='h264_nvenc')return ['-c:v','h264_nvenc','-preset','p4','-rc','vbr','-cq',String(q),'-b:v','0'];
+  if(out.encoder==='h264_qsv')return ['-c:v','h264_qsv','-preset','medium','-global_quality',String(q)];
+  if(out.encoder==='h264_amf')return ['-c:v','h264_amf','-quality','balanced','-rc','cqp','-qp_i',String(q),'-qp_p',String(q)];
+  return ['-c:v','libx264','-preset',out.preset||'medium','-crf',String(q)];
+}
+
 function buildPlan(job) {
   if (!job || !Array.isArray(job.clips) || job.clips.length === 0) {
     throw new Error('Add at least one clip to the Film track before exporting.');
@@ -275,7 +283,7 @@ function buildPlan(job) {
   // Inputs for a film or overlay clip. Video reads srcDur seconds of source.
   const clipInput = (c) => {
     if (c.kind === 'image') return addInput(['-loop', '1', '-framerate', String(fps), '-t', n(c.dur), '-i', c.path]);
-    return addInput(['-ss', n(c.in || 0), '-t', n(c.srcDur ?? c.dur), '-i', c.path]);
+    return addInput(['-ss', n(c.in || 0), '-t', n(c.srcDur ?? c.dur), ...(c.alpha && /\.webm$/i.test(c.path)?['-c:v','libvpx-vp9']:[]), '-i', c.path]);
   };
   const clipAudio = (c, idx, label) => {
     const ramped = c.ramp && Math.abs((c.ramp.from || 1) - (c.ramp.to || 1)) > 1e-3;
@@ -377,7 +385,7 @@ function buildPlan(job) {
     if (!(o.dur > 0) || o.start >= T) return;
     const idx = clipInput(o);
     if (!audioOnly) {
-      const pf = o.hdr ? 'rgb48le' : 'rgb24';
+      const pf = o.alpha ? 'rgba' : o.hdr ? 'rgb48le' : 'rgb24';
       const lut = o.lut ? `,lut3d=file=${o.lut}:interp=tetrahedral` : '';
       const K = o.keys || {};
       const keyed = o.key && o.key.color;
@@ -627,9 +635,7 @@ function buildPlan(job) {
     '-map', '[aout]',
     '-t', n(T),
     '-r', String(fps),
-    '-c:v', 'libx264',
-    '-preset', out.preset || 'medium',
-    '-crf', String(out.crf ?? 18),
+    ...encoderArgs(out),
     '-profile:v', out.profile || 'high',
     '-pix_fmt', 'yuv420p',
     '-colorspace', 'bt709',
@@ -643,4 +649,4 @@ function buildPlan(job) {
   return { args, filter: graph.join(';\n'), total: T };
 }
 
-module.exports = { buildPlan, sequenceTiming, envelopeExpr, keyExpr, fxChain, atempoChain, XFADE, CLEAN };
+module.exports = { encoderArgs, buildPlan, sequenceTiming, envelopeExpr, keyExpr, fxChain, atempoChain, XFADE, CLEAN };

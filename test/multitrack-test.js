@@ -22,3 +22,13 @@ assert.match(plan.filter,/equalizer=f=1200/);
 const {keyExpr}=require('../shared/render-plan');
 assert.match(keyExpr([{t:0,v:0,ease:'hold'},{t:1,v:1}]),/if\(lt\(/);
 assert.match(keyExpr([{t:0,v:0,ease:'out'},{t:1,v:1}]),/1-\(/);
+
+const {encoderArgs}=require('../shared/render-plan');
+assert.equal(encoderArgs({encoder:'h264_nvenc',crf:20})[1],'h264_nvenc');
+assert.equal(encoderArgs({encoder:'h264_qsv'})[1],'h264_qsv');
+assert.equal(encoderArgs({encoder:'h264_amf'})[1],'h264_amf');
+assert.equal(encoderArgs({encoder:'invalid'})[1],'libx264');
+const alphaPlan=buildPlan({...job,overlays:[{kind:'video',path:'cutout.webm',alpha:true,start:0,in:0,dur:2,srcW:64,srcH:64,fit:'fit',mode:'full'}]});
+assert.ok(alphaPlan.args.includes('libvpx-vp9'));
+assert.match(alphaPlan.filter,/format=rgba/);
+assert.match(alphaPlan.filter,/color=black@0/);

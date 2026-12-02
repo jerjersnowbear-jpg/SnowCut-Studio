@@ -10,6 +10,8 @@ const on = (channel) => (cb) => {
 contextBridge.exposeInMainWorld('snow', {
   pickMedia: () => ipcRenderer.invoke('pick-media'),
   kindOf: (p) => ipcRenderer.invoke('kind-of', p),
+  localAiRun: (action,p) => ipcRenderer.invoke('local-ai-run',action,p),
+  localAiCancel: () => ipcRenderer.invoke('local-ai-cancel'),
   probe: (p) => ipcRenderer.invoke('probe', p),
   thumbnail: (p, kind, duration) => ipcRenderer.invoke('thumbnail', p, kind, duration),
   waveform: (p) => ipcRenderer.invoke('waveform', p),

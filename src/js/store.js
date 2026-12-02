@@ -370,7 +370,7 @@ export const store = {
         app: 'SnowCut Studio',
         version: 3,
         project: this.project,
-        media: this.media.map(({ id, path, name, kind, duration, width, height, hasAudio, beats, bpm, hdr, words, sfx }) => ({
+        media: this.media.map(({ id, path, name, kind, duration, width, height, hasAudio, beats, bpm, hdr, words, sfx, alpha }) => ({
           id,
           path,
           rel: dir ? relPath(dir, path) : null,
@@ -385,6 +385,7 @@ export const store = {
           hdr,
           words,
           sfx,
+          alpha: !!alpha,
         })),
       },
       null,

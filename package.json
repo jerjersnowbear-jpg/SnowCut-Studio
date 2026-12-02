@@ -1,11 +1,11 @@
 {
   "name": "snowcut-studio",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Easy cinematic video and audio editor for Windows",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node test/plan-test.js && node test/plan-test2.js && node test/plan-test3.js && node test/services-test.js && node test/multitrack-test.js",
+    "test": "node test/plan-test.js && node test/plan-test2.js && node test/plan-test3.js && node test/services-test.js && node test/multitrack-test.js && node test/local-ai-test.js",
     "dist": "electron-builder --win nsis portable --x64 --publish never"
   },
   "author": "Jeremy Snow",
@@ -32,7 +32,8 @@
       "shared/**",
       "src/**",
       "assets/**",
-      "package.json"
+      "package.json",
+      "local-ai.js"
     ],
     "asarUnpack": [
       "node_modules/ffmpeg-static/**",

@@ -122,7 +122,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     }
     const d = ovDur(o);
     const color = colorFor(o, m, true);
-    const out = { kind: o.kind, path: m.path, in: o.in || 0, dur: d, srcDur: o.kind === 'video' ? srcDur(o) : d, speed: o.speed || 1, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 && audioEnabled(p,'overlay',o) ? { volume: o.volume } : null };
+    const out = { kind: o.kind, path: m.path, alpha: !!m.alpha, in: o.in || 0, dur: d, srcDur: o.kind === 'video' ? srcDur(o) : d, speed: o.speed || 1, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 && audioEnabled(p,'overlay',o) ? { volume: o.volume } : null };
     const K = o.keys || {};
     out.keys = {};
     if (K.opacity?.length) out.keys.opacity = K.opacity;
@@ -287,7 +287,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     audio: { duck: p.audio.duck !== false, duckAmount: p.audio.duckAmount ?? 0.6, clean: cleanLevel && !allCleaned ? cleanLevel : 'off', loudness: p.audio.loudness },
     fadeIn: p.fadeIn || 0,
     fadeOut: p.fadeOut || 0,
-    output: { path: outPath, preset: q.preset, crf: q.crf, audioBitrate: q.ab, profile: q.profile, maxrate: q.maxrate, bufsize: q.bufsize },
+    output: { path: outPath, encoderPreference: localStorage.getItem('snowcut.encoder')==='auto'?'auto':'cpu', preset: q.preset, crf: q.crf, audioBitrate: q.ab, profile: q.profile, maxrate: q.maxrate, bufsize: q.bufsize },
   };
   return { job, files, total, slots };
 }
@@ -446,6 +446,8 @@ export class ExportDialog {
               localStorage.setItem('snowcut.quality', id);
             })
           : null,
+        el('div',{class:'label'},'Encoding engine'),
+        this.choice([{id:'cpu',name:'CPU / software',sub:'Reliable H.264'},{id:'auto',name:'Auto hardware',sub:'Test GPU encoder; retry on CPU if needed'}],localStorage.getItem('snowcut.encoder')||'cpu',id=>localStorage.setItem('snowcut.encoder',id)),
         this.extraShapes(pr),
         el('div', { class: 'label' }, 'Frame rate'),
         this.choice(

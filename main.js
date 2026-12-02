@@ -7,9 +7,10 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { Readable } = require('stream');
-const { buildPlan } = require('./shared/render-plan');
+const { buildPlan, encoderArgs } = require('./shared/render-plan');
 const services = require('./services');
 const services2 = require('./services2');
+const { createAiRunner } = require('./local-ai');
 
 // Resolve and execute the actual platform binary, not an ASAR virtual path.
 // Portable distributions may be unpacked under a different temporary directory.
@@ -323,14 +324,27 @@ async function makeCaptions(sender, job, files, opts) {
   }
 }
 
+function chooseHardwareEncoder() {
+  if(!engine)return null;
+  for(const encoder of ['h264_nvenc','h264_qsv','h264_amf']){
+    try{
+      const probe=spawnSync(FFMPEG,['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=black:s=128x128:r=24','-frames:v','2',...encoderArgs({encoder,crf:22}),'-pix_fmt','yuv420p','-f','null','-'],{windowsHide:true,timeout:3500,encoding:'utf8'});
+      if(probe.status===0)return encoder;
+    }catch{}
+  }
+  return null;
+}
 async function startExport(sender, job, files) {
   if (currentExport) throw new Error('An export is already running.');
   const workDir = await prepareWork(files);
   try {
-    const plan = buildPlan(job);
-    await fsp.writeFile(path.join(workDir, 'graph.txt'), plan.filter, 'utf8');
+    const encoder = job.output?.encoderPreference === 'auto' ? chooseHardwareEncoder() : null;
     const started = Date.now();
-    const result = await new Promise((resolve, reject) => {
+    let plan;
+    const render = async chosen => {
+      plan = buildPlan({...job,output:{...job.output,encoder:chosen||'libx264'}});
+      await fsp.writeFile(path.join(workDir,'graph.txt'),plan.filter,'utf8');
+      return new Promise((resolve, reject) => {
       const proc = spawn(FFMPEG, plan.args, { cwd: workDir, windowsHide: true });
       currentExport = { proc, cancelled: false };
       let err = '';
@@ -357,7 +371,14 @@ async function startExport(sender, job, files) {
       });
       proc.on('error', reject);
       proc.on('close', (code) => resolve({ code, err }));
-    });
+      });
+    };
+    let result = await render(encoder);
+    let usedEncoder = encoder || 'libx264';
+    if(encoder && result.code!==0 && !currentExport?.cancelled){
+      if(!sender.isDestroyed())sender.send('export-progress',{progress:0,eta:null,elapsed:0});
+      result=await render(null);usedEncoder='libx264';
+    }
     const cancelled = currentExport && currentExport.cancelled;
     if (cancelled) {
       await fsp.rm(job.output.path, { force: true }).catch(() => {});
@@ -369,7 +390,7 @@ async function startExport(sender, job, files) {
       await fsp.writeFile(logPath, result.err + '\n\nGRAPH:\n' + plan.filter).catch(() => {});
       return { ok: false, error: tail, logPath };
     }
-    return { ok: true, path: job.output.path, seconds: (Date.now() - started) / 1000 };
+    return { ok: true, path: job.output.path, encoder:usedEncoder, seconds: (Date.now() - started) / 1000 };
   } finally {
     currentExport = null;
     fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
@@ -509,6 +530,13 @@ ipcMain.handle('pick-media', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Import media', properties: ['openFile', 'multiSelections'], filters: MEDIA_FILTERS });
   return r.canceled ? [] : r.filePaths;
 });
+let localAi;
+ipcMain.handle('local-ai-run', (ev, action, file) => {
+  if(!engine)throw Error(engineError);
+  localAi ||= createAiRunner({root:path.join(app.getPath('userData'),'ai-media'),script:path.join(ASSETS,'snowcut-ai.py'),ffmpeg:FFMPEG,kindOf});
+  return localAi.run(action,file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local AI processing'});});
+});
+ipcMain.handle('local-ai-cancel', () => localAi?.cancel() || false);
 ipcMain.handle('kind-of', (_e, p) => kindOf(p));
 ipcMain.handle('probe', (_e, p) => probe(p));
 ipcMain.handle('thumbnail', (_e, p, kind, duration) => thumbnail(p, kind, duration).catch(() => null));

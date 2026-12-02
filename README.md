@@ -137,3 +137,7 @@ test/                 Export engine test and UI automation tests
 ```
 
 Fonts (Inter, Cinzel, Bebas Neue, Playfair Display) are under the SIL Open Font License; see `src/fonts`.
+
+## Optional local AI
+
+See [LOCAL-AI.md](LOCAL-AI.md) for setup, limits, and upstream model documentation. Export also offers opt-in hardware encoding with an actual encoder smoke check and software fallback.

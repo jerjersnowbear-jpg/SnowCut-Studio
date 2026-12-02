@@ -1,0 +1,71 @@
+"""Optional local AI tools. Input media remains on the user's machine."""
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+def ff(binary, args):
+    subprocess.run([binary, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *args], check=True)
+
+def cutout(args):
+    from PIL import Image, ImageOps
+    from rembg import remove, new_session
+    session = new_session("u2netp", providers=["CPUExecutionProvider"])
+    src, out = pathlib.Path(args.input), pathlib.Path(args.output)
+    if args.kind == "image":
+        with Image.open(src) as image:
+            remove(ImageOps.exif_transpose(image).convert("RGBA"), session=session).save(out, "PNG")
+        return
+    # Bounded, CPU-based video segmentation. Transparent 720p VP9 output.
+    with tempfile.TemporaryDirectory(prefix="snowcut-cutout-") as td:
+        root = pathlib.Path(td)
+        frames = root / "frames"; frames.mkdir()
+        matte = root / "matte"; matte.mkdir()
+        ff(args.ffmpeg, ["-i", str(src), "-t", str(args.duration), "-an", "-vf",
+            r"fps=24,scale=-2:min(720\,ih):flags=bicubic", str(frames / "%06d.png")])
+        files = sorted(frames.glob("*.png"))
+        if not files:
+            raise RuntimeError("No video frames were decoded")
+        for idx, f in enumerate(files):
+            with Image.open(f) as image:
+                remove(image.convert("RGBA"), session=session).save(matte / f.name, "PNG")
+            if idx % 24 == 0:
+                print(f"PROGRESS {idx / len(files):.4f}", flush=True)
+        ff(args.ffmpeg, ["-framerate", "24", "-i", str(matte / "%06d.png"),
+            "-i", str(src), "-map", "0:v:0", "-map", "1:a:0?", "-t", str(len(files)/24),
+            "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0",
+            "-b:v", "0", "-crf", "25", "-c:a", "libopus", str(out)])
+
+def stems(args):
+    src, out = pathlib.Path(args.input), pathlib.Path(args.output)
+    # Feed a conventional WAV to Demucs; use bundled FFmpeg for source decoding.
+    audio = out / "source.wav"
+    ff(args.ffmpeg, ["-i", str(src), "-vn", "-ar", "44100", "-ac", "2", str(audio)])
+    subprocess.run([sys.executable, "-m", "demucs", "-d", "cpu", "-n", "htdemucs",
+                    "-o", str(out), str(audio)], check=True)
+    audio.unlink(missing_ok=True)
+    folder = out / "htdemucs" / "source"
+    for name in ("vocals", "drums", "bass", "other"):
+        p = folder / (name + ".wav")
+        if not p.is_file() or p.stat().st_size < 44:
+            raise RuntimeError("Missing audio stem: " + name)
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["cutout", "stems"])
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--ffmpeg", required=True)
+    parser.add_argument("--kind", choices=["image", "video"], default="image")
+    parser.add_argument("--duration", type=float, default=30)
+    args = parser.parse_args()
+    if args.action == "cutout":
+        args.duration = max(0.1, min(30, args.duration))
+        cutout(args)
+    else:
+        stems(args)
+
+if __name__ == "__main__":
+    main()

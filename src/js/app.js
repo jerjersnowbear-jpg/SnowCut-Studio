@@ -847,6 +847,29 @@ function showHelp() {
 }
 
 // ------------------------------------------------------------------ actions passed to modules
+let aiRunning=false;
+async function localAiAction(action,m){
+  if(aiRunning)return toast('Another local AI job is running.','error');
+  const message=action==='cutout'?'Local AI cutout uses rembg. For video it processes up to the first 30 seconds at 720p. The model may download on first use.':'Local Demucs separates vocals, drums, bass and other instruments. The model may download on first use.';
+  if(!window.confirm(message+'\n\nThis uses optional Python packages installed on your PC. Your media is not uploaded. Continue?'))return;
+  aiRunning=true;toast('Local AI processing. This may take time on CPU.','ok',6000);
+  try{
+    const result=await window.snow.localAiRun(action,m.path);
+    const imported=await library.importPaths(result.files);
+    if(imported.length!==result.files.length)throw Error('Not all generated media could be imported.');
+    for(const item of imported){if(result.alpha){item.alpha=true;item.name=m.name+' (AI cutout)';delete item.proxy;}}
+    if(result.alpha){
+      const cut=makeOverlay(imported[0],preview.time,'full');
+      cut.fadeIn=0;cut.fadeOut=0;cut.volume=0;store.update(p=>p.overlay.push(cut));store.select({track:'overlay',id:cut.id});
+    }else{
+      const start=preview.time;
+      store.update(p=>{for(const item of imported){const clip=makeAudioClip(item,start);clip.fadeIn=0;clip.fadeOut=0;clip.volume=0.75;p.music.push(clip);}});
+      toast('Four aligned stems added to Music. Mute the original if it is on the timeline.','ok',6000);
+    }
+    store.setDirty(true);store.emit({kind:'media'});preview.releaseAll();
+  }catch(err){toast(String(err?.message||err),'error',12000);}
+  finally{aiRunning=false;}
+}
 const actions = {
   time: () => preview.time,
   seek: (t) => preview.seek(t),
@@ -945,7 +968,9 @@ const actions = {
       sound && { label: 'Add as Voice', icon: 'mic', run: () => library.addToAudio(m, 'voice'), disabled: !ready },
       '-',
       { label: 'Show in folder', icon: 'folder', run: () => window.snow.showInFolder(m.path) },
-      ready && m.kind==='video' && {label:'Generate 720p editing proxy',run:()=>library.optimize(m)},
+      ready && ['image','video'].includes(m.kind) && {label:'AI remove background (local)',run:()=>localAiAction('cutout',m)},
+      ready && sound && {label:'AI separate vocals, drums, bass and other (local)',run:()=>localAiAction('stems',m)},
+      ready && m.kind==='video' && !m.alpha && {label:'Generate 720p editing proxy',run:()=>library.optimize(m)},
       ready && m.proxy && {label:'Use original for preview',run:()=>{delete m.proxy;preview.releaseAll();store.emit({kind:'media'});}},
       m.offline && { label: 'Find file...', icon: 'open', run: () => library.relink(m) },
       m.status === 'error' && { label: 'Retry media import', run: () => library.retry(m) },
@@ -1001,6 +1026,7 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
     { label: 'Publish to YouTube or Facebook...', icon: 'upload', run: actions.publish },
     '-',
     ...[360,540,720,1080].map(n=>({label:'Preview resolution: '+n+'p',icon:Number(localStorage.getItem('snowcut.previewShort')||1080)===n?'check':'',run:()=>{localStorage.setItem('snowcut.previewShort',String(n));preview.layout();preview.invalidate();toast('Preview quality updated; export quality unchanged.','ok');}})),
+    {label:'Cancel local AI process',run:()=>window.snow.localAiCancel().then(ok=>toast(ok?'Local AI cancellation requested':'No local AI process running'))},
     { label: 'Help and shortcuts', icon: 'help', key: '?', run: showHelp },
   ]);
 });
