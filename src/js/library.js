@@ -219,8 +219,7 @@ export class Library {
         const idx = items.findIndex((it) => time < (it.start + it.end) / 2);
         insertAt = idx < 0 ? items.length : idx;
       }
-      if(!list.length)this.grid.append(el('div',{class:'lib-empty'},'No matching media.'));
-    for (const m of list) {
+      for (const m of list) {
         if (track === 'overlay' && m.kind !== 'audio') {
           const o=makeOverlay(m,t,'full');p.overlay.push(o);
           t+=ovDur(o);
@@ -328,6 +327,7 @@ export class Library {
       );
       return;
     }
+    if(!list.length)this.grid.append(el('div',{class:'lib-empty'},'No matching media.'));
     for (const m of list) {
       const used = this.usedAnywhere(m.id);
       const thumb = el('div', { class: 'thumb', style: m.thumb ? { backgroundImage: `url("${m.thumb}")` } : {}, html: m.thumb ? '' : icon(m.kind === 'audio' ? 'music' : m.kind === 'image' ? 'photo' : 'film', 28) });

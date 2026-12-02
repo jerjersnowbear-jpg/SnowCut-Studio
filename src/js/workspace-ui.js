@@ -14,7 +14,7 @@ export function installWorkspace({preview,inspector,timeline,scopes,modal,comman
  function setMode(id,{initial=false}={}){
   mode=MODES.find(x=>x.id===id)||MODES[0];root.dataset.workspace=mode.id;
   nav.querySelectorAll('button').forEach(b=>{const on=b.dataset.mode===mode.id;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));});
-  applySize();if(!initial)root.style.setProperty('--tl-h',Math.round(clamp(innerHeight*mode.timeline,220,innerHeight*.58))+'px');
+  applySize();root.style.setProperty('--tl-h',Math.round(clamp(innerHeight*mode.timeline,220,innerHeight*.58))+'px');
   inspector.show(mode.tab);scopes.toggle(mode.id==='color');write('snowcut.workspace',mode.id);preview.layout();
   shortcuts.replaceChildren(...commands.filter(x=>x.workspace===mode.id).map(x=>el('button',{class:'btn small ghost',onclick:()=>x.run()},x.name)));
  }
@@ -65,6 +65,7 @@ export function installWorkspace({preview,inspector,timeline,scopes,modal,comman
  function handleKey(e){
   if(document.querySelector('#modalHost')?.children.length)return false;
   if(document.activeElement?.matches('input,textarea,select,[contenteditable=true]'))return false;
+  if(e.defaultPrevented)return false;
   const chord=normalizeKey(e),id=Object.keys(runs).find(k=>keys[k]===chord);
   if(id){e.preventDefault();if(!e.repeat)runs[id]?.();return true;}
   if(Object.values(DEFAULT_KEYS).includes(chord)&&!Object.values(keys).includes(chord)){e.preventDefault();return true;}

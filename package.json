@@ -1,6 +1,6 @@
 {
   "name": "snowcut-studio",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "description": "Easy cinematic video and audio editor for Windows",
   "main": "main.js",
   "scripts": {
