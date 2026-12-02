@@ -168,7 +168,7 @@ export class Inspector {
     let lastRefresh = 0;
     this.tts = { engine: localStorage.getItem('snowcut.tts')==='windows'?'windows':'piper', voice: localStorage.getItem('snowcut.ttsVoice') || '', rate: 1, pitch:0, pronunciation:'', text: '' };
     this.cap = { include: 'voice', lang: 'en', model: 'base', style: null };
-    for (const t of TABS) this.tabsEl.append(el('button', { 'data-tab': t.id, html: `${icon(t.icon, 15)}<span>${t.name}</span>`, onclick: () => this.show(t.id) }));
+    for (const t of TABS) this.tabsEl.append(el('button', { 'data-tab': t.id, 'aria-label':t.name+' properties',title:t.name+' properties', html: `${icon(t.icon, 15)}<span>${t.name}</span>`, onclick: () => this.show(t.id) }));
     this.refreshTiles = debounce(() => this.paintLookTiles(), 120);
     store.on((e) => {
       if (e.source === 'inspector') {
@@ -204,7 +204,8 @@ export class Inspector {
 
   show(tab) {
     this.tab = tab;
-    for (const b of this.tabsEl.children) b.classList.toggle('active', b.dataset.tab === tab);
+    for(const b of this.tabsEl.children){const on=b.dataset.tab===tab;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));}
+    const ctx=document.getElementById('inspectorContext');if(ctx)ctx.textContent=TABS.find(t=>t.id===tab)?.name||'Clip';
     this.render();
   }
 

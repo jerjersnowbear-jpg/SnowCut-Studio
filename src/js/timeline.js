@@ -56,7 +56,7 @@ export class Timeline {
   }
 
   build() {
-    const heads = el('div', { class: 'tl-heads' }, el('div', { class: 'tl-head ruler-head' }));
+    const heads = el('div', { class: 'tl-heads' }, el('div', { class: 'tl-head ruler-head' },'TRACKS'));
     this.heads = {};
     for (const t of TRACKS) {
       const head = el('div', { class: `tl-head t-${t.id}`, style: { height: `${t.h}px` }, title: t.id === 'overlay' ? 'Drop additional videos or images here at any time.' : t.name, html: `${icon(t.icon,16)}<span>${t.name}</span>` });
@@ -478,8 +478,7 @@ export class Timeline {
     const minor = step / div;
     const t0 = this.scroll.scrollLeft / this.pps;
     const t1 = (this.scroll.scrollLeft + w) / this.pps;
-    g.strokeStyle = 'rgba(255,255,255,0.16)';
-    g.fillStyle = 'rgba(255,255,255,0.55)';
+    const light=document.documentElement.dataset.theme==='light';g.strokeStyle=light?'rgba(22,38,55,.25)':'rgba(255,255,255,.19)';g.fillStyle=light?'#34485b':'#9daec0';
     g.font = '11px Inter, sans-serif';
     g.beginPath();
     for (let i = Math.floor(t0 / minor); i * minor <= t1; i++) {

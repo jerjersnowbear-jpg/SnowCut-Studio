@@ -19,8 +19,10 @@
       <button id="exportBtn" class="btn primary big"></button>
     </header>
 
-    <main id="workspace">
-      <aside id="library" class="panel"></aside>
+    <nav id="studioNav" aria-label="Production workspaces"><div id="workspaceModes"></div><div id="workspaceUtilities"></div></nav>
+    <main id="workspace" aria-label="Editing workspace">
+      <aside id="library" class="panel" aria-label="Media library"></aside>
+      <div id="leftDivider" class="panel-divider" role="separator" aria-label="Resize media library" aria-orientation="vertical" tabindex="0"></div>
 
       <section id="viewer" class="panel">
         <div id="stageHost">
@@ -45,8 +47,10 @@
         </div>
       </section>
 
-      <aside id="inspector" class="panel">
-        <nav id="tabs"></nav>
+      <div id="rightDivider" class="panel-divider" role="separator" aria-label="Resize properties panel" aria-orientation="vertical" tabindex="0"></div>
+      <aside id="inspector" class="panel" aria-label="Properties inspector">
+        <div class="inspector-heading"><span>PROPERTIES</span><small id="inspectorContext">Look</small></div>
+        <nav id="tabs" aria-label="Property categories"></nav>
         <div id="tabBody"></div>
       </aside>
     </main>
@@ -55,6 +59,7 @@
       <div id="tlToolbar"></div>
     </section>
 
+    <footer id="studioStatus" aria-label="Project status"><span class="offline-indicator">LOCAL STUDIO</span><span id="statusProject"></span><span id="statusMedia"></span><span id="statusSelection"></span><span class="status-spacer"></span><span>4.1.0</span></footer>
     <div id="modalHost"></div>
     <div id="menuHost"></div>
     <div id="toasts"></div>

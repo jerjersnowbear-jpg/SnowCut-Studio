@@ -37,7 +37,7 @@ export class Library {
   constructor(root, actions) {
     this.root = root;
     this.actions = actions;
-    this.filter = 'all';
+    this.filter = 'all';this.query='';this.listMode=localStorage.getItem('snowcut.mediaView')==='list';
     this.build();
     store.on((e) => {
       if (e.source === 'timeline' || e.source === 'inspector') return;
@@ -74,7 +74,10 @@ export class Library {
       );
     }
     this.grid = el('div', { class: 'lib-grid' });
-    this.root.append(el('div', { class: 'lib-head' }, el('h3', {}, 'Media'), importBtn), this.filterSeg, this.grid);
+    const search=el('input',{class:'field media-search',type:'search',placeholder:'Search project media…','aria-label':'Search project media'});
+    search.oninput=()=>{this.query=search.value.toLowerCase().trim();this.render();};
+    const view=el('button',{class:'btn small ghost',title:'Switch media library view',onclick:()=>{this.listMode=!this.listMode;localStorage.setItem('snowcut.mediaView',this.listMode?'list':'grid');view.textContent=this.listMode?'Grid view':'List view';this.render();}},this.listMode?'Grid view':'List view');
+    this.root.append(el('div',{class:'lib-head'},el('h3',{},'Project media'),importBtn),el('div',{class:'media-tools'},search,view),this.filterSeg,this.grid);
     this.grid.addEventListener('dragover', (e) => {
       if ([...e.dataTransfer.types].includes('Files')) {
         e.preventDefault();
@@ -216,7 +219,8 @@ export class Library {
         const idx = items.findIndex((it) => time < (it.start + it.end) / 2);
         insertAt = idx < 0 ? items.length : idx;
       }
-      for (const m of list) {
+      if(!list.length)this.grid.append(el('div',{class:'lib-empty'},'No matching media.'));
+    for (const m of list) {
         if (track === 'overlay' && m.kind !== 'audio') {
           const o=makeOverlay(m,t,'full');p.overlay.push(o);
           t+=ovDur(o);
@@ -308,7 +312,7 @@ export class Library {
   }
 
   render() {
-    const list = store.media.filter((m) => this.filter === 'all' || m.kind === this.filter);
+    const list=store.media.filter(m=>(this.filter==='all'||m.kind===this.filter)&&(!this.query||String(m.name||'').toLowerCase().includes(this.query)));this.grid.classList.toggle('list-view',this.listMode);
     for (const b of this.filterSeg.children) b.classList.toggle('active', b.dataset.f === this.filter);
     this.grid.replaceChildren();
     if (!store.media.length) {
@@ -350,7 +354,8 @@ export class Library {
         {
           class: `card k-${m.kind}${m.offline ? ' offline' : ''}`,
           draggable: m.status === 'ready' ? 'true' : 'false',
-          title: m.path,
+          title: m.path,tabindex:0,'aria-label':m.name,
+          onkeydown:e=>{if(e.target!==e.currentTarget||e.key!=='Enter')return;e.preventDefault();e.stopPropagation();if(m.status==='ready'){if(m.kind==='audio')this.addToAudio(m,'music');else this.addToFilm(m);}},
           ondblclick: () => {
             if (m.status !== 'ready') return;
             if (m.kind === 'audio') this.addToAudio(m, 'music');

@@ -13,6 +13,7 @@ import { shiftKeys } from './keys.js';
 import { syncMic } from './smart.js';
 import { Scopes } from './scopes.js';
 import { StageEditor } from './stageedit.js';
+import {installWorkspace} from './workspace-ui.js';
 import {assetsDialog,kineticDialog,captureDialog,tutorialDialog,visualLibraryDialog,motionLibraryDialog,transitionLibraryDialog} from './offline-studios.js';
 import { soundLibrary, recordVoiceover, chaptersDialog, thumbnailMaker, publishDialog, brandKitDialog, applyBrandKit, loadBrandFonts, lastExport } from './v3ui.js';
 
@@ -30,16 +31,19 @@ let inspector;
 const cleanErr = (e) => String(e?.message || e).replace(/^Error invoking remote method '[\w-]+': (Error: )?/, '');
 
 // ------------------------------------------------------------------ modal helpers
+let activeModalClose=null;
 function modal({ title, body, buttons, width, cls }) {
   return new Promise((resolve) => {
     const host = $('#modalHost');
+    activeModalClose?.(null);
     const close = (v) => {
-      host.replaceChildren();
+      if(activeModalClose===close){activeModalClose=null;host.replaceChildren();}
       resolve(v);
     };
+    activeModalClose=close;
     const m = el(
       'div',
-      { class: `modal ${cls || ''}`, style: width ? { width: `${width}px` } : {} },
+      { class: `modal ${cls || ''}`, role:'dialog','aria-modal':'true','aria-label':title, style: width ? { width: `${width}px` } : {} },
       el('header', {}, el('h3', {}, title), el('button', { class: 'btn icon ghost', html: icon('x', 16), onclick: () => close(null) })),
       el('div', { class: 'body' }, typeof body === 'function' ? body(close) : body),
       buttons?.length ? el('footer', {}, ...buttons.map((b) => el('button', { class: `btn${b.primary ? ' primary' : ''}`, onclick: () => close(b.value) }, b.label))) : null
@@ -1060,6 +1064,7 @@ const exporter = new ExportDialog($('#modalHost'), preview, {
   onDone: (path) => (lastExport.path = path),
 });
 const scopes = new Scopes($('#stageHost'), preview);
+let workspaceUI;
 new StageEditor($('#stage'), preview);
 loadBrandFonts().catch(() => {});
 
@@ -1259,9 +1264,22 @@ store.on((e) => {
 });
 refreshFormat();
 refreshChrome();
+workspaceUI=installWorkspace({preview,inspector,timeline,scopes,modal,actions:{split,marker:addMarker,import:()=>library.pick(),export:()=>exporter.open()},commands:[
+{name:'Import media',group:'Media',workspace:'edit',run:()=>library.pick()},{name:'Project templates',group:'Projects',workspace:'edit',run:templateDialog},{name:'Save project',group:'Projects',run:()=>save()},
+{name:'Motion title library',group:'Motion',workspace:'motion',run:()=>motionLibraryDialog({modal,preview})},{name:'Transition presets',group:'Motion',workspace:'motion',run:()=>transitionLibraryDialog({modal})},
+{name:'Kinetic typography / lyrics',group:'Typography',workspace:'type',run:()=>kineticDialog({modal,preview})},{name:'Text-to-speech studio',group:'Audio',workspace:'type',run:()=>inspector.show('narration')},
+{name:'Original audio library',group:'Assets',workspace:'audio',run:()=>assetsDialog({modal,library,preview})},{name:'Audio mixer',group:'Audio',workspace:'audio',run:()=>workspaceUI.mixer()},{name:'Animated backgrounds and stickers',group:'Assets',workspace:'motion',run:()=>visualLibraryDialog({modal,library,preview})},
+{name:'Screen and webcam capture',group:'Capture',workspace:'capture',run:()=>captureDialog({modal,library,preview})},{name:'Record voiceover',group:'Capture',workspace:'capture',run:actions.recordVoiceover},
+{name:'Install offline AI models',group:'AI Lab',workspace:'ai',run:offlineModelsDialog},{name:'Smart editing and transcript tools',group:'AI Lab',workspace:'ai',run:()=>inspector.show('smart')},
+{name:'Color grading',group:'Color',workspace:'color',run:()=>inspector.show('look')},{name:'Toggle color scopes',group:'Color',workspace:'color',run:()=>scopes.toggle()},
+{name:'Export video / audio / GIF',group:'Deliver',workspace:'deliver',run:()=>exporter.open()},{name:'Prepare local delivery files',group:'Deliver',workspace:'deliver',run:actions.publish},
+{name:'Fit timeline',group:'Edit',run:()=>timeline.fit()},{name:'Split at playhead',group:'Edit',run:split},{name:'Interactive quick start',group:'Help',run:()=>tutorialDialog({modal})},{name:'Help and shortcuts',group:'Help',run:showHelp}
+]});
 
 // ------------------------------------------------------------------ keyboard
 window.addEventListener('keydown', (e) => {
+  if(e.key==='Escape'&&activeModalClose){e.preventDefault();activeModalClose(null);return;}
+  if(workspaceUI?.handleKey(e))return;
   const ctrl = e.ctrlKey || e.metaKey;
   const k = e.key.toLowerCase();
   if (ctrl && k === 's') {
@@ -1286,7 +1304,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (isTyping()) return;
   if ($('#modalHost').children.length) {
-    if (e.key === 'Escape') $('#modalHost').replaceChildren();
+    if (e.key === 'Escape') $('#modalHost').querySelector('header button')?.click();
     return;
   }
   if (ctrl && k === 'z') {

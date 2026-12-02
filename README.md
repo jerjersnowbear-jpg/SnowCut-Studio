@@ -161,3 +161,7 @@ Menu > Screen & camera recording captures screen, webcam or both with optional m
 ## Creator packs (4.0)
 
 200 animated visual recipes (100 backgrounds and 100 transparent stickers), 100 motion title presets, 100 transition timing variants (10 underlying effects), custom aspect ratios, six additional multilingual Piper models, local pitch shifting and pronunciation replacements, scrolling teleprompter, confirmation for silence removal and optional local FSRCNN x2 neural upscaling. Visual designs are procedurally generated, not stock animation footage. See LOCAL-AI.md for optional model preparation. Windows UI and model inference still require testing.
+
+## Professional interface (4.1)
+
+Eight task-focused workspace presets with contextual tool shortcuts, adjustable side panels, preview focus mode, three appearance themes, searchable commands, seven customizable shortcuts, searchable media grid/list, redesigned timeline and live audio mixing console. Panel and theme settings are local. The workspace presets reuse the existing editing engine; they do not detach panels into separate windows. Windows visual acceptance testing remains required.
