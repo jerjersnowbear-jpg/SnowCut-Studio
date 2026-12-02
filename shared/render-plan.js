@@ -433,8 +433,8 @@ function buildPlan(job) {
       else if (o.opacity != null && o.opacity < 0.999) op = `,colorchannelmixer=aa=${n(Math.max(0, o.opacity), 3)}`;
       graph.push(`${src}${body},format=rgba${op}${fades},trim=duration=${n(o.dur)},setpts=PTS-STARTPTS+${n(o.start)}/TB[ov${j}]`);
       const animated = x.startsWith("'") || y.startsWith("'");
-      graph.push(`[${v}][ov${j}]overlay=x=${x}:y=${y}:eof_action=pass:format=auto${animated ? ':eval=frame' : ''}[vo${j}]`);
-      v = `vo${j}`;
+      graph.push(`[${v}][ov${j}]overlay=x=${x}:y=${y}:eof_action=pass:format=auto${animated ? ':eval=frame' : ''}[vov${j}]`);
+      v = `vov${j}`;
     }
     if (o.audio && o.hasAudio && o.kind === 'video') {
       const ms = Math.round(o.start * 1000);
@@ -558,6 +558,8 @@ function buildPlan(job) {
       const fo = Math.min(c.fadeOut || 0, c.dur / 2);
       const fx = fxChain(c.fx);
       let chain = `[${idx}:a]${AFMT},asetpts=PTS-STARTPTS${fx ? ',' + fx : ''},volume=${n(c.volume ?? 1)}`;
+      const pan = Math.max(-1,Math.min(1,Number(c.pan)||0));
+      if(pan) chain += `,pan=stereo|c0=${n(pan>0?1-pan:1)}*c0|c1=${n(pan<0?1+pan:1)}*c1`;
       const env = envelopeExpr(c.env);
       if (env) chain += `,volume='${env}':eval=frame`;
       if (fi > 0) chain += `,afade=t=in:st=0:d=${n(fi)}`;

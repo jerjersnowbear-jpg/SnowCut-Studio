@@ -4,6 +4,7 @@ import { store, ovDur } from './store.js';
 import { el, clamp } from './util.js';
 import { blurPosAt, pipBoxAt } from './preview.js';
 import { setKeys, keyAt, OVERLAY_PROPS } from './keys.js';
+import { titleAnchor } from './overlays.js';
 
 export class StageEditor {
   constructor(stage, preview) {
@@ -17,6 +18,7 @@ export class StageEditor {
     this.box.addEventListener('pointerdown', (e) => this.down(e));
     window.addEventListener('pointermove', (e) => this.move(e));
     window.addEventListener('pointerup', () => this.up());
+    window.addEventListener('pointercancel', () => this.up());
     preview.renderHooks.add(() => this.update());
     store.on(() => this.update());
   }
@@ -25,6 +27,10 @@ export class StageEditor {
     const s = store.selection;
     if (!s) return null;
     const t = this.preview.time;
+    if (s.track === 'titles') {
+      const item=store.findItem('titles',s.id);
+      if(item && item.style!=='credits' && t>=item.start && t<item.start+item.dur)return {kind:'title',item,local:t-item.start};
+    }
     if (s.track === 'blur') {
       const b = store.findItem('blur', s.id);
       if (b && t >= b.start && t < b.start + b.dur) return { kind: 'blur', item: b, local: t - b.start };
@@ -37,6 +43,10 @@ export class StageEditor {
   }
 
   rect(tg) {
+    if(tg.kind==='title'){
+      const p=titleAnchor(tg.item),size=tg.item.size||1,w=Math.min(0.9,0.6*size),h=Math.min(0.65,0.22*size);
+      return {x:p.x+(tg.item.offsetX||0)-w/2,y:p.y+(tg.item.offsetY||0)-h/2,w,h};
+    }
     if (tg.kind === 'blur') {
       const b = tg.item;
       const p = blurPosAt(b, tg.local);
@@ -63,7 +73,7 @@ export class StageEditor {
     const r = this.rect(tg);
     Object.assign(this.box.style, { left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` });
     this.box.className = `se-box k-${tg.kind}`;
-    this.box.querySelector('.se-tag').textContent = tg.kind === 'blur' ? 'Drag to move, corner to resize' : 'Drag to place';
+    this.box.querySelector('.se-tag').textContent = tg.kind === 'blur' || tg.kind === 'title' ? 'Drag to move, corner to resize' : 'Drag to place';
   }
 
   down(e) {
@@ -72,7 +82,7 @@ export class StageEditor {
     e.preventDefault();
     e.stopPropagation();
     const sr = this.stage.getBoundingClientRect();
-    this.drag = { tg, x0: e.clientX, y0: e.clientY, r0: this.rect(tg), sr, resize: e.target.classList.contains('se-h') };
+    this.drag = { tg, x0: e.clientX, y0: e.clientY, r0: this.rect(tg), title0: tg.kind==='title'?{x:tg.item.offsetX||0,y:tg.item.offsetY||0,size:tg.item.size||1}:null, sr, resize: e.target.classList.contains('se-h') };
     store.checkpoint();
   }
 
@@ -94,7 +104,11 @@ export class StageEditor {
     const id = tg.item.id;
     store.update(
       (p) => {
-        if (tg.kind === 'blur') {
+        if (tg.kind==='title') {
+          const t=p.titles.find(x=>x.id===id);if(!t)return;
+          if(d.resize)t.size=clamp(d.title0.size*r.w/d.r0.w,0.5,1.8);
+          else {t.offsetX=clamp(d.title0.x+dx,-1,1);t.offsetY=clamp(d.title0.y+dy,-1,1);}
+        } else if (tg.kind === 'blur') {
           const b = p.blur.find((x) => x.id === id);
           if (d.resize) {
             b.w = r.w;

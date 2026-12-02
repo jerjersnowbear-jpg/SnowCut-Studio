@@ -1,5 +1,5 @@
 // Export dialog (with presets) and the render-job builder.
-import { store, filmTiming, projectDuration, aDur, ovDur, srcDur, clipDur, frameSize, ASPECTS } from './store.js';
+import { store, filmTiming, projectDuration, audioEnabled, mixerFx, aDur, ovDur, srcDur, clipDur, frameSize, ASPECTS } from './store.js';
 import { bakeLut, isIdentity, lutToCube, lutKey, letterboxBar } from './looks.js';
 import { drawFrame, frameNeeded, drawTitle, drawTitleCard, drawCredits, titleChars, typeRate, watermarkRect } from './overlays.js';
 import { pipBox, pipBoxAt, colorFor } from './preview.js';
@@ -86,7 +86,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
   let slots = 0;
   for (const it of timing.items) {
     const c = it.clip;
-    const base = { dur: it.dur, transition: c.transition, volume: (c.volume ?? 1) * (p.audio.clipVolume ?? 1), muted: !!c.muted };
+    const base = { dur: it.dur, transition: c.transition, volume: (c.volume ?? 1) * (p.audio.clipVolume ?? 1), muted: !audioEnabled(p,'film',c) };
     if (c.kind === 'title' || c.kind === 'slot') {
       if (c.kind === 'slot') slots++;
       const name = `card_${cards++}.png`;
@@ -122,7 +122,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     }
     const d = ovDur(o);
     const color = colorFor(o, m, true);
-    const out = { kind: o.kind, path: m.path, in: o.in || 0, dur: d, srcDur: o.kind === 'video' ? srcDur(o) : d, speed: o.speed || 1, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 ? { volume: o.volume } : null };
+    const out = { kind: o.kind, path: m.path, in: o.in || 0, dur: d, srcDur: o.kind === 'video' ? srcDur(o) : d, speed: o.speed || 1, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 && audioEnabled(p,'overlay',o) ? { volume: o.volume } : null };
     const K = o.keys || {};
     out.keys = {};
     if (K.opacity?.length) out.keys.opacity = K.opacity;
@@ -154,6 +154,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
   let allCleaned = true;
   const audioList = (track, trackVol) =>
     p[track]
+      .filter(c=>audioEnabled(p,track,c))
       .map((c) => {
         const m = store.mediaById(c.mediaId);
         if (!m || m.offline || m.status === 'error') {
@@ -165,7 +166,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
           if (m.cleaned?.[cleanLevel]) path = m.cleaned[cleanLevel];
           else allCleaned = false;
         }
-        return { path, start: c.start, in: c.in, dur: aDur(c), volume: (c.volume ?? 1) * trackVol, fadeIn: c.fadeIn || 0, fadeOut: c.fadeOut || 0, env: c.env || [], fx: track === 'voice' ? presetStages(c.preset) : [] };
+        return { path, start: c.start, in: c.in, dur: aDur(c), volume: (c.volume ?? 1) * trackVol, fadeIn: c.fadeIn || 0, fadeOut: c.fadeOut || 0, env: c.env || [], pan: c.pan || 0, fx: [...(track === 'voice' ? presetStages(c.preset) : []),...mixerFx(c)] };
       })
       .filter(Boolean);
   const voice = audioList('voice', p.audio.voiceVolume ?? 1);

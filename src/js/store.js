@@ -84,6 +84,7 @@ export function newProject() {
     sfx: [],
     blur: [],
     markers: [],
+    trackSettings: {},
   };
 }
 
@@ -142,6 +143,20 @@ export function projectDuration(p) {
     end = Math.max(end, (item.start || 0) + d);
   }
   return end;
+}
+export function trackSettings(p, track) { return p.trackSettings?.[track] || {}; }
+export function audioEnabled(p, track, clip) {
+  const audioTracks = ['film','overlay','voice','music','sfx'];
+  if (clip?.muted || trackSettings(p,track).mute) return false;
+  const solo = audioTracks.some(k => trackSettings(p,k).solo || (p[k] || []).some(x => x.solo));
+  return !solo || !!trackSettings(p,track).solo || !!clip?.solo;
+}
+export function mixerFx(c) {
+  const eq = c.eq || {};
+  const stages = [['lowshelf',120,'low'],['peaking',1200,'mid'],['highshelf',8000,'high']]
+    .filter(([, ,k]) => Number(eq[k])).map(([type,f,k]) => ({type,f,q:1,g:Math.max(-12,Math.min(12,Number(eq[k])))}));
+  if (c.compress) stages.push({type:'comp',threshold:-18,ratio:3,attack:0.02,release:0.2,makeup:0});
+  return stages;
 }
 export function stackRows(items, duration) {
   const ends = [], rows = new Map();
@@ -394,6 +409,7 @@ export function migrate(p) {
   out.watermark = Object.assign(newProject().watermark, p.watermark || {});
   out.captions = Object.assign(newProject().captions, p.captions || {});
   for (const k of [...TRACK_LISTS, 'markers']) if (!Array.isArray(out[k])) out[k] = [];
+  if (!out.trackSettings || typeof out.trackSettings !== 'object' || Array.isArray(out.trackSettings)) out.trackSettings = {};
   if (!ASPECTS[out.aspect]) out.aspect = '16:9';
   return out;
 }

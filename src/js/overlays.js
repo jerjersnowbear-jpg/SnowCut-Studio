@@ -3,6 +3,7 @@
 import { letterboxBar } from './looks.js';
 
 export const TITLE_STYLES = [
+  { id: 'custom', name: 'Custom typography', sample: 'YOUR TEXT' },
   { id: 'epic', name: 'Epic Trailer', sample: 'EPIC' },
   { id: 'modern', name: 'Modern Bold', sample: 'BOLD' },
   { id: 'elegant', name: 'Elegant Serif', sample: 'Elegant' },
@@ -128,6 +129,9 @@ export function withFont(ctx, family, fn) {
 export function drawTitle(ctx, W, H, t, look, alpha = 1, opts = {}) {
   return withFont(ctx, t.font, () => drawTitleInner(ctx, W, H, t, look, alpha, opts));
 }
+export function titleAnchor(t) {
+  return t.style === 'lower' ? {x:0.3,y:0.82} : ['caption','shorts'].includes(t.style) ? {x:0.5,y:0.83} : {x:0.5,y:0.5};
+}
 function drawTitleInner(ctx, W, H, t, look, alpha = 1, opts = {}) {
   if (alpha <= 0) return;
   if (t.style === 'credits') return;
@@ -141,6 +145,10 @@ function drawTitleInner(ctx, W, H, t, look, alpha = 1, opts = {}) {
   const lines = text ? text.split(/\n/) : [];
   ctx.save();
   ctx.translate((t.offsetX || 0) * W, (t.offsetY || 0) * H);
+  const pivot = titleAnchor(t);
+  ctx.translate(pivot.x*W,pivot.y*H);
+  ctx.rotate((Number(t.rotation)||0)*Math.PI/180);
+  ctx.translate(-pivot.x*W,-pivot.y*H);
   // While typing, the second line waits until the main text is complete.
   const sub = typing ? '' : subFull;
   ctx.globalAlpha = alpha;
@@ -155,6 +163,21 @@ function drawTitleInner(ctx, W, H, t, look, alpha = 1, opts = {}) {
   };
 
   switch (t.style) {
+    case 'custom': {
+      const fs = fitSize(ctx,lines,s=>`700 ${s}px Inter`,96*scale,0,maxW);
+      const spacing = (t.letterSpacing || 0)*fs;
+      const lh=fs*(t.lineHeight||1.2), subFs=fs*0.35;
+      const align=['left','right','center'].includes(t.align)?t.align:'center';
+      const x=align==='left'?W*0.07:align==='right'?W*0.93:cx;
+      let y=H/2-(lines.length*lh+(sub?subFs*1.6:0))/2+fs*0.85;
+      ctx.font=`700 ${fs}px Inter`;
+      ctx.strokeStyle=t.outlineColor||'#000000';ctx.lineWidth=Math.max(0,Math.min(12,t.outline||0))*scale;ctx.lineJoin='round';
+      ctx.shadowColor='rgba(0,0,0,0.7)';ctx.shadowBlur=Math.max(0,t.shadow??12)*scale;
+      if(t.gradient){const g=ctx.createLinearGradient(0,y-fs,0,y);g.addColorStop(0,color);g.addColorStop(1,t.gradientColor||'#dba64f');ctx.fillStyle=g;}
+      for(const line of lines){spaced(ctx,line,x,y,spacing,align,(t.outline||0)>0);y+=lh;}
+      if(sub){ctx.fillStyle=color;ctx.font=`400 ${subFs}px Inter`;spaced(ctx,sub,x,y,spacing*0.4,align,(t.outline||0)>0);}
+      break;
+    }
     case 'modern': {
       const fs = fitSize(ctx, lines.map((l) => l.toUpperCase()), (s) => `400 ${s}px "Bebas Neue"`, 150 * scale, 0.03, maxW);
       const lh = fs * 0.92;

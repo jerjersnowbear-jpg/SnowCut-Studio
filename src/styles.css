@@ -432,3 +432,13 @@ pre.chapters { background: #0f1217; border: 1px solid #262c36; border-radius: 8p
 /* Multitrack timeline */
 .tl-heads,.tl-content { align-self:start; }
 .tl-head.t-overlay span { line-height:1.2; }
+
+/* Professional timeline controls */
+.tl-body {grid-template-columns:148px minmax(0,1fr);}
+.tl-head {position:relative;flex-wrap:wrap;align-content:center;gap:3px 5px;padding:2px 6px;}
+.tl-head>span{min-width:0;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.track-controls{display:flex;gap:3px;align-items:center;}
+.track-toggle{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:3px;min-width:17px;height:17px;font-size:10px;cursor:pointer;padding:0 3px;}
+.track-toggle.active{color:#eac57d;border-color:#eac57d;background:#403521;}
+.track-name{width:90px;background:var(--panel);color:var(--text);border:1px solid var(--gold);font:inherit;}
+.se-box.k-title{border-color:#eac57d;cursor:move;}

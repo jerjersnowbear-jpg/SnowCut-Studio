@@ -491,7 +491,8 @@ export class Inspector {
         slider({ label: 'Clip sound', min: 0, max: 2, value: a.clipVolume ?? 1, fmt: pct, def: 1, onInput: (v) => upd((pr) => (pr.audio.clipVolume = v), 'cv') }),
         slider({ label: 'Voice', min: 0, max: 2, value: a.voiceVolume ?? 1, fmt: pct, def: 1, onInput: (v) => upd((pr) => (pr.audio.voiceVolume = v), 'vv') }),
         slider({ label: 'Music', min: 0, max: 2, value: a.musicVolume ?? 1, fmt: pct, def: 1, onInput: (v) => upd((pr) => (pr.audio.musicVolume = v), 'mv') }),
-        hint('For changes over time, select an audio clip and click its yellow line to add volume points.')
+        slider({label:'Sound effects',min:0,max:2,value:a.sfxVolume??1,fmt:pct,def:1,onInput:v=>upd(pr=>(pr.audio.sfxVolume=v),'sv')}),
+        hint('Use M and S on timeline track headers for mute and solo. Select an audio clip for EQ, compression, pan and volume curves.')
       )
     );
     const duckAmt = slider({ label: 'Duck amount', min: 0.2, max: 1, value: a.duckAmount ?? 0.6, fmt: (v) => (v < 0.45 ? 'Light' : v < 0.75 ? 'Medium' : 'Strong'), def: 0.6, onInput: (v) => upd((pr) => (pr.audio.duckAmount = v), 'duck') });
@@ -738,11 +739,19 @@ export class Inspector {
       textSec.append(el('div', { class: 'row two' }, el('label', {}, 'Background'), bgs));
     }
     const position = sec('Title position',
+      slider({label:'Rotation',min:-180,max:180,step:1,value:src.rotation||0,fmt:v=>v+'°',def:0,onInput:v=>upd(p=>(getT(p).rotation=v),`title-rotation-${t.id}`)}),
       hint('Move the whole title relative to its preset. Negative moves left/up; positive moves right/down.'),
       slider({label:'Horizontal offset',min:-1,max:1,step:0.005,value:src.offsetX||0,fmt:pct,def:0,onInput:v=>upd(p=>(getT(p).offsetX=v),`title-x-${t.id}`)}),
       slider({label:'Vertical offset',min:-1,max:1,step:0.005,value:src.offsetY||0,fmt:pct,def:0,onInput:v=>upd(p=>(getT(p).offsetY=v),`title-y-${t.id}`)}),
-      el('button',{class:'btn small',onclick:()=>{upd(p=>{const x=getT(p);x.offsetX=0;x.offsetY=0;},'title-pos-reset');this.render();}},'Reset position'));
-    return [textSec,...(src.style==='credits'?[]:[position]),sec('Style',styles)];
+      el('button',{class:'btn small',onclick:()=>{upd(p=>{const x=getT(p);x.offsetX=0;x.offsetY=0;x.rotation=0;},'title-pos-reset');this.render();}},'Reset position'));
+    const typography=sec('Custom typography',
+      seg([['left','Left'],['center','Center'],['right','Right']],src.align||'center',v=>upd(p=>(getT(p).align=v),'title-align')),
+      slider({label:'Letter spacing',min:0,max:0.25,step:0.005,value:src.letterSpacing||0,fmt:pct,def:0,onInput:v=>upd(p=>(getT(p).letterSpacing=v),'title-spacing')}),
+      slider({label:'Line height',min:0.8,max:2,step:0.05,value:src.lineHeight||1.2,fmt:v=>v.toFixed(2),def:1.2,onInput:v=>upd(p=>(getT(p).lineHeight=v),'title-lineheight')}),
+      slider({label:'Outline',min:0,max:12,step:0.5,value:src.outline||0,fmt:v=>v+' px',def:0,onInput:v=>upd(p=>(getT(p).outline=v),'title-outline')}),
+      slider({label:'Shadow blur',min:0,max:60,step:1,value:src.shadow??12,fmt:v=>v+' px',def:12,onInput:v=>upd(p=>(getT(p).shadow=v),'title-shadow')}),
+      toggle('Gold gradient',!!src.gradient,v=>upd(p=>(getT(p).gradient=v),'title-gradient')));
+    return [textSec,...(src.style==='credits'?[]:[position]),...(src.style==='custom'?[typography]:[]),sec('Style',styles)];
   }
 
   renderSelected() {
@@ -1052,11 +1061,15 @@ export class Inspector {
     this.body.append(
       sec(
         'Level',
+        toggle('Mute clip',!!item.muted,v=>upd(pr=>(get(pr).muted=v),'clip-mute')),
+        toggle('Solo clip',!!item.solo,v=>upd(pr=>(get(pr).solo=v),'clip-solo')),
+        slider({label:'Stereo pan',min:-1,max:1,step:0.01,value:item.pan||0,fmt:v=>v===0?'Center':Math.round(Math.abs(v)*100)+(v<0?' L':' R'),def:0,onInput:v=>upd(pr=>(get(pr).pan=v),'clip-pan')}),
         slider({ label: 'Volume', min: 0, max: 2, value: item.volume ?? 1, fmt: pct, def: 1, onInput: (v) => upd((pr) => (get(pr).volume = v), `avol-${item.id}`) }),
         slider({ label: 'Fade in', min: 0, max: 5, step: 0.1, value: item.fadeIn || 0, fmt: secs, def: 0.5, onInput: (v) => upd((pr) => (get(pr).fadeIn = v), `afi-${item.id}`) }),
         slider({ label: 'Fade out', min: 0, max: 8, step: 0.1, value: item.fadeOut || 0, fmt: secs, def: 1, onInput: (v) => upd((pr) => (get(pr).fadeOut = v), `afo-${item.id}`) }),
         track === 'voice' ? voicePresetRow(item, 'voice') : null
       ),
+      sec('Equalizer & dynamics',...['low','mid','high'].map(k=>slider({label:k[0].toUpperCase()+k.slice(1),min:-12,max:12,step:0.5,value:item.eq?.[k]||0,fmt:v=>v+' dB',def:0,onInput:v=>upd(pr=>{const x=get(pr);x.eq={...x.eq,[k]:v};},'eq-'+k)})),toggle('Compressor',!!item.compress,v=>upd(pr=>(get(pr).compress=v),'compress'))),
       sec(
         ['Volume curve', item.env?.length ? el('button', { class: 'btn small ghost', onclick: () => store.update((pr) => (get(pr).env = [])) }, 'Reset') : null],
         hint('Click the yellow line on the clip to add a point, drag points up or down, double-click a point to remove it. Use it to dip music under a line, or swell it for a big moment.'),

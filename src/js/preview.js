@@ -2,7 +2,7 @@
 // the timeline, mixes their audio with Web Audio (with level meters), and
 // draws the picture through the WebGL compositor plus a 2D overlay layer
 // (vignette, letterbox, titles, watermark, fades).
-import { store, filmTiming, projectDuration, aDur, ovDur, localToSrc, srcToLocal, speedAt, clipIsRamped, envAt, frameSize } from './store.js';
+import { store, filmTiming, projectDuration, audioEnabled, mixerFx, aDur, ovDur, localToSrc, srcToLocal, speedAt, clipIsRamped, envAt, frameSize } from './store.js';
 import { Compositor, placeRect, motionWindow, applyWindow } from './gl.js';
 import { bakeLut, isIdentity, parseCube, lutKey } from './looks.js';
 import { letterboxBar } from './looks.js';
@@ -269,7 +269,10 @@ export class Preview {
       rec.node = this.ctx.createMediaElementSource(rec.media);
       rec.gain = this.ctx.createGain();
       rec.gain.gain.value = 0;
-      rec.gain.connect(this.master);
+      if (this.ctx.createStereoPanner) {
+        rec.pan = this.ctx.createStereoPanner();
+        rec.gain.connect(rec.pan);rec.pan.connect(this.master);
+      } else rec.gain.connect(this.master);
       rec.fxSig = null;
       this.applyFx(rec, rec.fxWant || []);
     } catch {
@@ -377,6 +380,7 @@ export class Preview {
       try {
         rec.node?.disconnect();
         rec.gain?.disconnect();
+        rec.pan?.disconnect();
       } catch {}
     }
     this.els.delete(key);
@@ -484,7 +488,7 @@ export class Preview {
         const local = Math.max(0, time - it.start);
         this.applyFx(rec, presetStages(c.voicePreset));
         this.syncMedia(rec, c.in + localToSrc(c, local), isActive, speedAt(c, local));
-        let g = c.muted || clipIsRamped(c) ? 0 : (c.volume ?? 1) * (audio.clipVolume ?? 1);
+        let g = !audioEnabled(project,'film',c) || clipIsRamped(c) ? 0 : (c.volume ?? 1) * (audio.clipVolume ?? 1);
         if (isActive && audible) {
           const next = timing.items[it.index + 1];
           if (it.tdur > 0 && time < it.start + it.tdur) g *= (time - it.start) / it.tdur;
@@ -507,7 +511,7 @@ export class Preview {
       if (isActive) ovActive.push({ o, rec, m, d });
       if (rec.media) {
         this.syncMedia(rec, (o.in || 0) + localToSrc(o, Math.max(0,time-o.start)), isActive, speedAt(o,Math.max(0,time-o.start)));
-        this.setGain(rec, isActive && audible ? (o.volume || 0) * master : 0);
+        this.setGain(rec, isActive && audible && audioEnabled(project,'overlay',o) ? (o.volume || 0) * master : 0);
       }
     }
 
@@ -526,13 +530,14 @@ export class Preview {
         if (!m || m.offline || m.status === 'error') continue;
         const rec = this.element(c.id, 'audio', sourceFor(m, c, track));
         live.add(c.id);
-        if (track === 'voice') this.applyFx(rec, presetStages(c.preset));
+        this.applyFx(rec,[...(track==='voice'?presetStages(c.preset):[]),...mixerFx(c)]);
+        if(rec.pan) rec.pan.pan.value = Math.max(-1,Math.min(1,c.pan||0));
         const isActive = time >= c.start && time < c.start + d;
         this.syncMedia(rec, c.in + Math.max(0, time - c.start), isActive);
         let g = 0;
         if (isActive) {
           const local = time - c.start;
-          g = (c.volume ?? 1) * trackVol * envAt(c.env, local);
+          g = audioEnabled(project,track,c) ? (c.volume ?? 1) * trackVol * envAt(c.env, local) : 0;
           const fi = Math.min(c.fadeIn || 0, d / 2);
           const fo = Math.min(c.fadeOut || 0, d / 2);
           if (fi > 0 && local < fi) g *= local / fi;
@@ -763,7 +768,7 @@ export class Preview {
     const W = this.W;
     const H = this.H;
     const look = store.project.look;
-    const baseSig = JSON.stringify([t.text, t.sub, t.style, t.color, t.size, t.font, t.offsetX, t.offsetY, look.letterbox, W, H]);
+    const baseSig = JSON.stringify([t.text, t.sub, t.style, t.color, t.size, t.font, t.offsetX, t.offsetY, t.rotation, t.align, t.letterSpacing, t.lineHeight, t.outline, t.outlineColor, t.shadow, t.gradient, t.gradientColor, look.letterbox, W, H]);
     if (t.style === 'credits' || t.anim === 'credits') {
       let c = this.titleCache.get(t.id);
       if (!c || c.sig !== baseSig) {

@@ -1,7 +1,7 @@
 // Timeline: Titles, Overlay, Film (magnetic), Voice and Music lanes with drag,
 // trim, reorder, snapping (edges, playhead, markers, beats), transitions,
 // template slots, volume curves, markers and multi-select.
-import { store, filmTiming, projectDuration, stackRows, aDur, ovDur, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, makeMarker, makeSfxClip, TRANSITIONS } from './store.js';
+import { store, filmTiming, projectDuration, stackRows, trackSettings, aDur, ovDur, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, makeMarker, makeSfxClip, TRANSITIONS } from './store.js';
 import { el, fmtTime, clamp, icon } from './util.js';
 import { keyTimes, CAMERA_PROPS, OVERLAY_PROPS } from './keys.js';
 
@@ -61,6 +61,24 @@ export class Timeline {
     for (const t of TRACKS) {
       const head = el('div', { class: `tl-head t-${t.id}`, style: { height: `${t.h}px` }, title: t.id === 'overlay' ? 'Drop additional videos or images here at any time.' : t.name, html: `${icon(t.icon,16)}<span>${t.name}</span>` });
       this.heads[t.id] = head;
+      const controls = el('div',{class:'track-controls'});
+      const change = (key,val) => store.update(p=>{p.trackSettings ||= {};p.trackSettings[t.id]={...p.trackSettings[t.id],[key]:val};});
+      if (['film','overlay','voice','music','sfx'].includes(t.id)) {
+        for (const [key,label] of [['mute','M'],['solo','S']]) controls.append(el('button',{class:'track-toggle', 'data-setting':key, title:key==='mute'?'Mute track audio':'Solo track audio',onclick:()=>change(key,!trackSettings(store.project,t.id)[key])},label));
+      }
+      if (t.id !== 'film') controls.append(el('button',{class:'track-toggle','data-setting':'compact',title:'Toggle compact track rows',onclick:()=>change('compact',!trackSettings(store.project,t.id).compact)},'↕'));
+      head.append(controls);
+      head.querySelector('span').title='Double-click to rename track';
+      head.querySelector('span').addEventListener('dblclick',ev=>{
+        ev.stopPropagation();
+        const label=head.querySelector('span');
+        if(label.querySelector('input'))return;
+        const field=el('input',{class:'track-name',value:trackSettings(store.project,t.id).name||t.name,maxlength:32});
+        label.replaceChildren(field);field.focus();field.select();
+        let done=false;const finish=save=>{if(done)return;done=true;const name=field.value.trim();label.textContent=trackSettings(store.project,t.id).name||t.name;if(save)change('name',name);};
+        field.addEventListener('blur',()=>finish(true));
+        field.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();finish(true);}else if(ev.key==='Escape')finish(false);});
+      });
       heads.append(head);
     }
     this.scroll = el('div', { class: 'tl-scroll' });
@@ -373,15 +391,20 @@ export class Timeline {
       );
     }
     for (const track of TRACKS) {
-      if (track.id === 'film') continue;
+      const settings = trackSettings(p,track.id);
+      const head = this.heads[track.id];
+      for(const btn of head.querySelectorAll('[data-setting]')) {const on=!!settings[btn.dataset.setting];btn.classList.toggle('active',on);btn.setAttribute('aria-pressed',String(on));}
+      const label=head.querySelector('span');
+      if (track.id === 'film') { if(!label.querySelector('input'))label.textContent=settings.name||track.name; continue; }
+      const rowHeight = settings.compact ? Math.max(28,Math.round(track.h*0.72)) : track.h;
       const lane = this.lanes[track.id];
       const {rows,count} = stackRows(p[track.id] || [], item => itemDur(track.id,item));
-      lane.style.height = this.heads[track.id].style.height = `${count * track.h}px`;
-      this.heads[track.id].querySelector('span').textContent = track.name + (count > 1 ? ' ×' + count : '');
+      lane.style.height = this.heads[track.id].style.height = `${count * rowHeight}px`;
+      if(!label.querySelector('input'))label.textContent = (settings.name||track.name) + (count > 1 ? ' ×' + count : '');
       for (const node of lane.querySelectorAll('.clip[data-id]')) {
-        node.style.top = `${(rows.get(node.dataset.id) || 0) * track.h + 5}px`;
+        node.style.top = `${(rows.get(node.dataset.id) || 0) * rowHeight + 5}px`;
         node.style.bottom = 'auto';
-        node.style.height = `${track.h - 10}px`;
+        node.style.height = `${rowHeight - 10}px`;
       }
     }
     const projectEnd = projectDuration(p);
@@ -782,6 +805,7 @@ export class Timeline {
 
   // ------------------------------------------------------------ drop from library / desktop
   onDragOver(e, track) {
+    if(track==='film' && e.altKey && !e.target.closest?.('.k-slot')) track='overlay';
     const types = [...e.dataTransfer.types];
     if (!types.includes('application/x-snowcut-media') && !types.includes('Files')) return;
     if (track === 'titles' || track === 'blur') return;
@@ -812,6 +836,7 @@ export class Timeline {
     for (const s of this.lanes.film.querySelectorAll('.k-slot.drop')) s.classList.remove('drop');
   }
   onDrop(e, track) {
+    if(track==='film' && e.altKey && !e.target.closest?.('.k-slot')) track='overlay';
     const slotEl = e.target.closest?.('.k-slot');
     this.clearDropHint();
     if (track === 'titles' || track === 'blur') return;

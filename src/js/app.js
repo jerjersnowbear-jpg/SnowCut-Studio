@@ -1,4 +1,4 @@
-import { store, newProject, filmTiming, projectDuration, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip, makeFilmClip, clipDur, srcDur } from './store.js';
+import { store, newProject, filmTiming, projectDuration, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip, makeFilmClip, makeOverlay, clipDur, srcDur } from './store.js';
 import { Preview } from './preview.js';
 import { Timeline } from './timeline.js';
 import { Library } from './library.js';
@@ -546,8 +546,8 @@ async function holdLastFrame(clipId) {
   await insertStill(clipId, it.dur - 0.04, 2, false);
   toast('Held the last frame for 2 seconds', 'ok');
 }
-async function reverseClipAction(clipId) {
-  const c = store.findItem('film', clipId);
+async function reverseClipAction(clipId, track='film') {
+  const c = store.findItem(track, clipId);
   const m = c && store.mediaById(c.mediaId);
   if (!m || c.kind !== 'video') return;
   if (m.reversedFrom) {
@@ -557,7 +557,7 @@ async function reverseClipAction(clipId) {
     const len = c.out - c.in;
     const start = (m.reversedIn ?? 0) + (m.duration - c.out);
     store.update((p) => {
-      const x = p.film.find((y) => y.id === clipId);
+      const x = p[track].find((y) => y.id === clipId);
       x.mediaId = orig.id;
       x.in = Math.max(0, start);
       x.out = x.in + len;
@@ -572,7 +572,7 @@ async function reverseClipAction(clipId) {
   r.reversedFrom = m.path;
   r.reversedIn = c.in;
   store.update((p) => {
-    const x = p.film.find((y) => y.id === clipId);
+    const x = p[track].find((y) => y.id === clipId);
     x.mediaId = r.id;
     x.in = 0;
     x.out = Math.min(r.duration || c.out - c.in, c.out - c.in);
@@ -770,6 +770,22 @@ async function exportSrt() {
   if (p) toast('Captions saved', 'ok');
 }
 
+// Explicit checkpoint preserves the current project metadata independently of crash autosave.
+function checkpointProject() {
+  try {
+    localStorage.setItem('snowcut.checkpoint',JSON.stringify({at:new Date().toISOString(),path:store.filePath,json:store.serialize()}));
+    toast('Project checkpoint saved on this computer','ok');
+  } catch(e){toast('Could not save checkpoint: '+e.message,'error');}
+}
+async function restoreCheckpoint() {
+  try {
+    const saved=JSON.parse(localStorage.getItem('snowcut.checkpoint')||'null');
+    if(!saved)return toast('No project checkpoint yet.','error');
+    if(!(await confirmDiscard()))return;
+    await loadSerialized(saved.json,saved.path||null);
+    store.setDirty(true);toast('Checkpoint restored. Save as a new project to preserve the original.','ok');
+  } catch(e){toast('Could not restore checkpoint: '+e.message,'error');}
+}
 const autosave = debounce(() => {
   if (!store.dirty) return;
   try {
@@ -879,7 +895,20 @@ const actions = {
       !multi && { label: 'Split at playhead', icon: 'scissors', key: 'S', run: split },
       !multi && { label: 'Duplicate', icon: 'plus', key: 'Ctrl+D', run: duplicate, disabled: sel?.track === 'transition' },
       { label: 'Copy', icon: 'save', key: 'Ctrl+C', run: copySelection },
+      sel?.track==='film' && !multi && {label:'Duplicate onto free-position film layer',icon:'plus',run:()=>{
+        const it=filmTiming(store.project.film).items.find(x=>x.clip.id===sel.id),c=it?.clip,m=c&&store.mediaById(c.mediaId);
+        if(!m || !['image','video'].includes(c.kind))return;
+        if(c.ramp)return toast('Turn off speed ramp before duplicating to a film layer.','error');
+        const x=makeOverlay(m,it.start,'full');Object.assign(x,{in:c.in,out:c.out,dur:c.dur,speed:c.speed||1,fit:c.fit,frame:JSON.parse(JSON.stringify(c.frame||{})),color:JSON.parse(JSON.stringify(c.color||{})),fadeIn:0,fadeOut:0,volume:0});
+        store.update(p=>p.overlay.push(x));store.select({track:'overlay',id:x.id});
+      }},
+      sel?.track==='overlay' && !multi && store.selected()?.kind==='video' && {label:'Reverse film layer',run:()=>reverseClipAction(sel.id,'overlay').catch(e=>toast(e.message,'error'))},
       sel?.track === 'film' && !multi && { label: 'Auto reframe', icon: 'wand', run: () => reframeClip(sel.id) },
+      sel && !multi && ['overlay','titles','blur','voice','music','sfx'].includes(sel.track) && {label:'Move start to nearest music beat',run:()=>{
+        const item=store.selected(),beats=timeline.beatTimes();if(!item||!beats.length)return toast('Add analyzed music first.','error');
+        const beat=beats.reduce((best,t)=>Math.abs(t-item.start)<Math.abs(best-item.start)?t:best,beats[0]);
+        store.update(p=>{p[sel.track].find(x=>x.id===sel.id).start=Math.max(0,beat);});toast('Aligned to beat','ok');
+      }},
       sel?.track === 'film' && !multi && {
         label: 'Jump to clip start',
         icon: 'start',
@@ -947,6 +976,8 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
     { label: 'Save', icon: 'save', key: 'Ctrl+S', run: () => save() },
     { label: 'Save as...', icon: 'save', key: 'Ctrl+Shift+S', run: () => save(true) },
     { label: 'Collect project into one folder...', icon: 'folder', run: collectProject },
+    {label:'Save local project checkpoint',icon:'save',run:checkpointProject},
+    {label:'Restore local project checkpoint',icon:'open',run:restoreCheckpoint},
     '-',
     { label: 'Save captions as .srt...', icon: 'text', run: exportSrt },
     '-',
