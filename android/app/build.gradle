@@ -1,0 +1,15 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.snow.snowcut.mobile'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.snow.snowcut.mobile'
+        minSdk 30
+        targetSdk 35
+        versionCode 42001
+        versionName '4.2.0-mobile-preview'
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { abortOnError true }
+}
+dependencies { testImplementation 'junit:junit:4.13.2' }
