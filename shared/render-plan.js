@@ -310,7 +310,8 @@ function buildPlan(job) {
       // HDR and log sources keep 16 bits per channel until the LUT has
       // converted them to normal video.
       const pf = c.hdr ? 'rgb48le' : 'rgb24';
-      graph.push(
+      if(c.hidden)graph.push(`color=c=black:s=${W}x${H}:r=${fps}:d=${n(c.dur)},format=yuv420p[v${i}]`);
+      else graph.push(
         `[${idx}:v]setpts=PTS-STARTPTS,${speedChain(c)}${framingChain(c, W, H, `c${i}`, pf)},setsar=1,fps=${fps}${motionChain(c, W, H, fps)},format=${pf}${look},` +
           `scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,` +
           `tpad=stop_mode=clone:stop_duration=2,trim=duration=${n(c.dur)},setpts=PTS-STARTPTS,fps=${fps}[v${i}]`
@@ -384,7 +385,7 @@ function buildPlan(job) {
   (job.overlays || []).forEach((o, j) => {
     if (!(o.dur > 0) || o.start >= T) return;
     const idx = clipInput(o);
-    if (!audioOnly) {
+    if (!audioOnly && !o.hidden) {
       const pf = o.alpha ? 'rgba' : o.hdr ? 'rgb48le' : 'rgb24';
       const lut = o.lut ? `,lut3d=file=${o.lut}:interp=tetrahedral` : '';
       const K = o.keys || {};
@@ -442,10 +443,21 @@ function buildPlan(job) {
       else if (o.opacity != null && o.opacity < 0.999) op = `,colorchannelmixer=aa=${n(Math.max(0, o.opacity), 3)}`;
       graph.push(`${src}${body},format=rgba${op}${fades},trim=duration=${n(o.dur)},setpts=PTS-STARTPTS+${n(o.start)}/TB[ov${j}]`);
       const animated = x.startsWith("'") || y.startsWith("'");
-      graph.push(`[${v}][ov${j}]overlay=x=${x}:y=${y}:eof_action=pass:format=auto${animated ? ':eval=frame' : ''}[vov${j}]`);
+      const mode=o.mode==='full' && ['multiply','screen','overlay','softlight','difference'].includes(o.blendMode)?o.blendMode:null;
+      if(mode){
+        // Blend RGB first, then restore the overlay's alpha and composite only in its time window.
+        graph.push(`[${v}]split[bk${j}][bb${j}]`);
+        graph.push(`[bb${j}]format=gbrp[bg${j}]`);
+        graph.push(`[ov${j}]split[bc${j}][ba${j}]`);
+        graph.push(`[bc${j}]format=gbrp[bf${j}]`);
+        graph.push(`[ba${j}]alphaextract[bmask${j}]`);
+        graph.push(`[bg${j}][bf${j}]blend=all_mode=${mode}[blend${j}]`);
+        graph.push(`[blend${j}][bmask${j}]alphamerge[bmix${j}]`);
+        graph.push(`[bk${j}][bmix${j}]overlay=0:0:enable='gte(t,${n(o.start)})*lt(t,${n(o.start+o.dur)})':eof_action=pass:format=auto[vov${j}]`);
+      } else graph.push(`[${v}][ov${j}]overlay=x=${x}:y=${y}:eof_action=pass:format=auto${animated ? ':eval=frame' : ''}[vov${j}]`);
       v = `vov${j}`;
     }
-    if (o.audio && o.hasAudio && o.kind === 'video') {
+    if (o.audio && o.hasAudio && o.kind === 'video' && !o.ramp) {
       const ms = Math.round(o.start * 1000);
       const tempo = atempoChain(o.speed || 1);
       graph.push(`[${idx}:a]${AFMT},asetpts=PTS-STARTPTS,volume=${n(o.audio.volume ?? 1)}${tempo ? ',' + tempo : ''},atrim=end=${n(o.dur)}${ms > 0 ? `,adelay=${ms}|${ms}` : ''}[oa${j}]`);

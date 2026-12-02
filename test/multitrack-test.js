@@ -32,3 +32,11 @@ const alphaPlan=buildPlan({...job,overlays:[{kind:'video',path:'cutout.webm',alp
 assert.ok(alphaPlan.args.includes('libvpx-vp9'));
 assert.match(alphaPlan.filter,/format=rgba/);
 assert.match(alphaPlan.filter,/color=black@0/);
+
+const blendPlan=buildPlan({...job,overlays:[{kind:'video',path:'blend.mp4',start:1,in:0,dur:2,srcW:64,srcH:64,mode:'full',blendMode:'screen'}]});
+assert.match(blendPlan.filter,/blend=all_mode=screen/);
+assert.match(blendPlan.filter,/alphaextract\[bmask0\]/);
+const hiddenPlan=buildPlan({...job,clips:[{kind:'image',path:'base.png',dur:10,fit:'fill',hidden:true}],overlays:[{kind:'video',path:'hidden.mp4',start:1,dur:2,hidden:true}]});
+assert.match(hiddenPlan.filter,/color=c=black/);assert.ok(!hiddenPlan.filter.includes('[vov0]'));
+const rampPlan=buildPlan({...job,overlays:[{kind:'video',path:'ramp.mp4',start:0,in:0,dur:2.7726,srcDur:4,ramp:{from:1,to:2},mode:'full'}]});
+assert.match(rampPlan.filter,/setpts='\(log/);

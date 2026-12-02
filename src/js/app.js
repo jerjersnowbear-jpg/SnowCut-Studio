@@ -1,4 +1,4 @@
-import { store, newProject, filmTiming, projectDuration, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip, makeFilmClip, makeOverlay, clipDur, srcDur } from './store.js';
+import { store, newProject, filmTiming, projectDuration, trackLocked, localToSrc, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip, makeFilmClip, makeOverlay, clipDur, srcDur } from './store.js';
 import { Preview } from './preview.js';
 import { Timeline } from './timeline.js';
 import { Library } from './library.js';
@@ -118,6 +118,7 @@ function split() {
   const t = preview.time;
   const p = store.project;
   const sel = store.selection;
+  if(sel && trackLocked(p,sel.track))return toast('Track is locked.','error');
   const done = (track, id) => {
     store.select({ track, id });
     toast('Split');
@@ -141,6 +142,7 @@ function split() {
   }
   if (sel && (sel.track === 'titles' || sel.track === 'overlay' || sel.track === 'blur')) {
     const c = store.findItem(sel.track, sel.id);
+    if(c?.ramp)return toast('Turn off the speed ramp before splitting.','error');
     const d = sel.track === 'overlay' ? c && ovDur(c) : c?.dur;
     if (c && t > c.start + 0.1 && t < c.start + d - 0.1) {
       const nid = uid(sel.track === 'titles' ? 't' : sel.track === 'blur' ? 'b' : 'o');
@@ -172,6 +174,7 @@ function split() {
   if (sel && sel.track === 'film') it = items.find((x) => x.clip.id === sel.id && t > x.start && t < x.end);
   if (!it) it = [...items].reverse().find((x) => t > x.start && t < x.end);
   if (!it) return toast('Move the playhead over a clip to split it');
+  if(trackLocked(p,'film'))return toast('Track is locked.','error');
   if (it.clip.ramp) return toast('Clips with a speed ramp cannot be split. Turn the ramp off first.');
   const local = t - it.start;
   if (local < 0.1 || local > it.dur - 0.1) return toast('Too close to the edge of the clip');
@@ -205,6 +208,7 @@ function deleteSelected() {
   }
   const all = store.selectedAll();
   if (!all.length) return;
+  if(all.some(s=>trackLocked(store.project,s.track)))return toast('Unlock the affected tracks before deleting.','error');
   store.update((p) => {
     for (const s of all) {
       const i = p[s.track].findIndex((x) => x.id === s.id);
@@ -220,8 +224,9 @@ function duplicate() {
   const sel = store.selection;
   const c = store.selected();
   if (!sel || !c || sel.track === 'transition' || sel.track === 'markers') return;
+  if(trackLocked(store.project,sel.track))return toast('Track is locked.','error');
   const copy = JSON.parse(JSON.stringify(c));
-  copy.id = uid(sel.track[0]);
+  copy.id = uid(sel.track[0]);delete copy.groupId;
   store.update((p) => {
     const list = p[sel.track];
     if (sel.track === 'film') list.splice(list.indexOf(list.find((x) => x.id === c.id)) + 1, 0, copy);
@@ -244,6 +249,7 @@ function copySelection() {
 function paste() {
   const cb = store.clipboard;
   if (!cb) return;
+  if(cb.items.some(x=>trackLocked(store.project,x.track)))return toast('Unlock the affected tracks before pasting.','error');
   const t = preview.time;
   const fresh = [];
   store.update((p) => {
@@ -252,7 +258,7 @@ function paste() {
     let at = under ? under.index + 1 : p.film.length;
     for (const { track, item } of cb.items) {
       const c = JSON.parse(JSON.stringify(item));
-      c.id = uid(track[0]);
+      c.id = uid(track[0]);delete c.groupId;
       if (track === 'film') p.film.splice(at++, 0, c);
       else {
         c.start = t + (item.start - cb.base);
@@ -537,7 +543,7 @@ async function freezeOverlayAction(id){
   const c=store.findItem('overlay',id),m=c&&store.mediaById(c.mediaId);
   if(!m||c.kind!=='video')return;
   const local=clamp(preview.time-c.start,0,Math.max(0,ovDur(c)-0.04)),at=c.start+local;
-  const source=Math.max(0,Math.min(c.out-0.02,c.in+local*(c.speed||1)));
+  const source=Math.max(0,Math.min(c.out-0.02,c.in+localToSrc(c,local)));
   const file=await window.snow.freezeFrame(m.path,source);
   const [still]=await library.importPaths([file]);
   if(!still)throw Error('Could not import freeze frame');
@@ -559,6 +565,7 @@ async function holdLastFrame(clipId) {
 }
 async function reverseClipAction(clipId, track='film') {
   const c = store.findItem(track, clipId);
+  if(c?.ramp)throw Error('Turn off the speed ramp before reversing.');
   const m = c && store.mediaById(c.mediaId);
   if (!m || c.kind !== 'video') return;
   if (m.reversedFrom) {
@@ -871,6 +878,7 @@ async function localAiAction(action,m){
   finally{aiRunning=false;}
 }
 const actions = {
+  notice:msg=>toast(msg,'error'),
   time: () => preview.time,
   seek: (t) => preview.seek(t),
   split,
@@ -926,6 +934,8 @@ const actions = {
     const sel = store.selection;
     const multi = store.selectedAll().length > 1;
     menu(x, y, [
+      multi && store.selectedAll().every(s=>['overlay','titles','blur','voice','music','sfx'].includes(s.track)) && {label:'Group selected layers',run:()=>{const id=uid('group'),all=store.selectedAll();if(store.update(p=>{for(const s of all)p[s.track].find(x=>x.id===s.id).groupId=id;}))toast('Layers grouped. Drag any member to move the group.','ok');}},
+      store.selectedAll().some(s=>store.findItem(s.track,s.id)?.groupId) && {label:'Ungroup layers',run:()=>{const ids=new Set(store.selectedAll().map(s=>store.findItem(s.track,s.id)?.groupId).filter(Boolean));store.update(p=>{for(const k of ['overlay','titles','blur','voice','music','sfx'])for(const x of p[k])if(ids.has(x.groupId))delete x.groupId;});}},
       !multi && { label: 'Split at playhead', icon: 'scissors', key: 'S', run: split },
       !multi && { label: 'Duplicate', icon: 'plus', key: 'Ctrl+D', run: duplicate, disabled: sel?.track === 'transition' },
       { label: 'Copy', icon: 'save', key: 'Ctrl+C', run: copySelection },

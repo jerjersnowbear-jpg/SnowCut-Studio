@@ -1,6 +1,6 @@
 // Drag-and-resize boxes drawn over the preview for the selected privacy blur
 // box or picture-in-picture overlay.
-import { store, ovDur } from './store.js';
+import { store, ovDur, trackLocked } from './store.js';
 import { el, clamp } from './util.js';
 import { blurPosAt, pipBoxAt } from './preview.js';
 import { setKeys, keyAt, OVERLAY_PROPS } from './keys.js';
@@ -25,7 +25,7 @@ export class StageEditor {
 
   target() {
     const s = store.selection;
-    if (!s) return null;
+    if (!s || trackLocked(store.project,s.track)) return null;
     const t = this.preview.time;
     if (s.track === 'titles') {
       const item=store.findItem('titles',s.id);

@@ -144,6 +144,8 @@ uniform float keyBlend;
 uniform int spill;
 uniform float keyFirst;
 uniform int maskMode;
+uniform int blendMode;
+uniform sampler2D backTex;
 vec3 grade(vec3 v) { float n = lutSize; return texture(lut, clamp(v, 0.0, 1.0) * ((n - 1.0) / n) + 0.5 / n).rgb; }
 // Same math as FFmpeg colorkey and despill.
 float keyAlpha(vec3 v) {
@@ -172,6 +174,16 @@ void main() {
   }
   if (maskMode == 1) c.a *= texture(maskTex, clamp(s, 0.0, 1.0)).r;
   if (maskMode == 2) c.a *= texture(maskTex, fp).r;
+  if(blendMode>0){
+    vec3 d=texture(backTex,vec2(fp.x,1.0-fp.y)).rgb;
+    vec3 b=c.rgb;
+    if(blendMode==1)b=d*c.rgb;
+    else if(blendMode==2)b=1.0-(1.0-d)*(1.0-c.rgb);
+    else if(blendMode==3)b=mix(2.0*d*c.rgb,1.0-2.0*(1.0-d)*(1.0-c.rgb),step(vec3(0.5),d));
+    else if(blendMode==4)b=mix(d-(1.0-2.0*c.rgb)*d*(1.0-d),d+(2.0*c.rgb-1.0)*(sqrt(max(d,vec3(0.0)))-d),step(vec3(0.5),c.rgb));
+    else if(blendMode==5)b=abs(d-c.rgb);
+    c.rgb=clamp(b,0.0,1.0);
+  }
   o = vec4(c.rgb, c.a * opacity);
 }`;
 
@@ -473,6 +485,10 @@ export class Compositor {
         gl.uniform4fv(Q.u.edge, o.edge || [0, 0, 0, 0]);
         gl.activeTexture(gl.TEXTURE0);
         gl.uniform1f(Q.u.opacity, o.opacity ?? 1);
+        const blendMode=({multiply:1,screen:2,overlay:3,softlight:4,difference:5})[o.blendMode]||0;
+        gl.uniform1i(Q.u.blendMode,blendMode);
+        if(blendMode){const back=this.texture('blend-background');gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,back.tex);gl.copyTexImage2D(gl.TEXTURE_2D,0,gl.RGBA,0,0,W,H,0);gl.uniform1i(Q.u.backTex,3);}
+        else gl.uniform1i(Q.u.backTex,0);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       });
       gl.disable(gl.BLEND);

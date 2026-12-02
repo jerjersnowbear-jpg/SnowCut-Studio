@@ -1,5 +1,5 @@
 // Project state, undo history, selection and change notifications.
-import { uid } from './util.js';
+import { uid, toast } from './util.js';
 
 export const TRANSITIONS = [
   { id: 'none', name: 'Cut' },
@@ -147,7 +147,9 @@ export function projectDuration(p) {
   }
   return end;
 }
-export function trackSettings(p, track) { return p.trackSettings?.[track] || {}; }
+export function trackSettings(p, track) { return p.trackSettings?.[track === 'transition' ? 'film' : track] || {}; }
+export const trackLocked=(p,track)=>!!trackSettings(p,track).locked;
+export const trackHidden=(p,track)=>!!trackSettings(p,track).hidden;
 export function audioEnabled(p, track, clip) {
   const audioTracks = ['film','overlay','voice','music','sfx'];
   if (clip?.muted || trackSettings(p,track).mute) return false;
@@ -238,17 +240,27 @@ export const store = {
 
   update(fn, opts = {}) {
     const now = performance.now();
+    const before=this.snapshot();
+    const protectedTracks=TRACK_LISTS.filter(k=>trackLocked(this.project,k));
+    fn(this.project);
+    if(protectedTracks.length){
+      const old=JSON.parse(before);
+      if(protectedTracks.some(k=>JSON.stringify(this.project[k])!==JSON.stringify(old[k]))){
+        this.project=old;this.validateSelection();toast('Unlock the affected track before editing it.','error');this.emit({kind:'edit'});return false;
+      }
+    }
+    if(before===this.snapshot())return true;
     const merging = opts.merge && opts.merge === this._lastMerge && now - this._lastMergeAt < 800;
     if (opts.history !== false && !merging) {
-      this.undoStack.push(this.snapshot());
+      this.undoStack.push(before);
       if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
       this.redoStack = [];
     }
     this._lastMerge = opts.merge || null;
     this._lastMergeAt = now;
-    fn(this.project);
     this.setDirty(true);
     this.emit({ source: opts.source || null, kind: opts.kind || 'edit' });
+    return true;
   },
 
   checkpoint() {

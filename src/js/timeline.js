@@ -1,7 +1,7 @@
 // Timeline: Titles, Overlay, Film (magnetic), Voice and Music lanes with drag,
 // trim, reorder, snapping (edges, playhead, markers, beats), transitions,
 // template slots, volume curves, markers and multi-select.
-import { store, filmTiming, projectDuration, stackRows, trackSettings, aDur, ovDur, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, makeMarker, makeSfxClip, TRANSITIONS } from './store.js';
+import { store, filmTiming, projectDuration, stackRows, trackSettings, trackLocked, aDur, ovDur, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, makeMarker, makeSfxClip, TRANSITIONS } from './store.js';
 import { el, fmtTime, clamp, icon } from './util.js';
 import { keyTimes, CAMERA_PROPS, OVERLAY_PROPS } from './keys.js';
 
@@ -66,6 +66,8 @@ export class Timeline {
       if (['film','overlay','voice','music','sfx'].includes(t.id)) {
         for (const [key,label] of [['mute','M'],['solo','S']]) controls.append(el('button',{class:'track-toggle', 'data-setting':key, title:key==='mute'?'Mute track audio':'Solo track audio',onclick:()=>change(key,!trackSettings(store.project,t.id)[key])},label));
       }
+      controls.append(el('button',{class:'track-toggle','data-setting':'locked',title:'Lock track editing',onclick:()=>change('locked',!trackSettings(store.project,t.id).locked)},'L'));
+      if(['film','overlay','titles','blur'].includes(t.id))controls.append(el('button',{class:'track-toggle','data-setting':'hidden',title:'Hide visual track (keeps sound)',onclick:()=>change('hidden',!trackSettings(store.project,t.id).hidden)},'H'));
       if (t.id !== 'film') controls.append(el('button',{class:'track-toggle','data-setting':'compact',title:'Toggle compact track rows',onclick:()=>change('compact',!trackSettings(store.project,t.id).compact)},'↕'));
       head.append(controls);
       head.querySelector('span').title='Double-click to rename track';
@@ -393,6 +395,8 @@ export class Timeline {
     for (const track of TRACKS) {
       const settings = trackSettings(p,track.id);
       const head = this.heads[track.id];
+      this.lanes[track.id].classList.toggle('locked',!!settings.locked);
+      this.lanes[track.id].classList.toggle('hidden-visual',!!settings.hidden);
       for(const btn of head.querySelectorAll('[data-setting]')) {const on=!!settings[btn.dataset.setting];btn.classList.toggle('active',on);btn.setAttribute('aria-pressed',String(on));}
       const label=head.querySelector('span');
       if (track.id === 'film') { if(!label.querySelector('input'))label.textContent=settings.name||track.name; continue; }
@@ -507,6 +511,8 @@ export class Timeline {
   // ------------------------------------------------------------ pointer
   onDown(e) {
     if (e.button !== 0) return;
+    const laneTrack=e.target.closest('.tl-lane')?.dataset.track;
+    if(laneTrack && trackLocked(store.project,laneTrack)){this.preview.seek(this.timeAt(e.clientX));return;}
     const mk = e.target.closest('.marker');
     if (mk) {
       const k = store.project.markers.find((x) => x.id === mk.dataset.marker);
@@ -580,11 +586,16 @@ export class Timeline {
     if (!store.isSelected(track, id)) store.select({ track, id });
     else if (store.selection?.id !== id || store.selection?.track !== track) store.select({ track, id }, 'add');
     else store.emit({ kind: 'selection' });
+    if(!e.ctrlKey && !e.metaKey && !e.shiftKey){
+      const groupId=store.findItem(track,id)?.groupId;
+      if(groupId){for(const k of ['overlay','titles','blur','voice','music','sfx'])for(const x of store.project[k]||[])if(x.groupId===groupId&&x.id!==id&&!trackLocked(store.project,k))store.multi.add(k+':'+x.id);store.emit({kind:'selection'});}
+    }
     this.actions.showInspector?.('selected');
     const handle = e.target.classList.contains('h-l') ? 'l' : e.target.classList.contains('h-r') ? 'r' : null;
     const item = store.findItem(track, id);
     if (!item) return;
-    const group = handle || track === 'film' ? [] : store.selectedAll().filter((s) => s.track !== 'film' && s.track !== 'markers' && !(s.track === track && s.id === id));
+    if(handle && item.ramp){this.actions.notice?.('Turn off the speed ramp before trimming.');return;}
+    const group = handle || track === 'film' ? [] : store.selectedAll().filter((s) => s.track !== 'film' && s.track !== 'markers' && !trackLocked(store.project,s.track) && !(s.track === track && s.id === id));
     this.drag = {
       type: handle ? 'trim' : track === 'film' ? 'reorder' : 'move',
       handle,
@@ -666,7 +677,7 @@ export class Timeline {
       for (const g of d.group) delta = Math.max(delta, -g.start);
       let newTrack = d.track;
       const laneEl = document.elementFromPoint(e.clientX, e.clientY)?.closest('.tl-lane');
-      if (laneEl && isAudioTrack(laneEl.dataset.track) && isAudioTrack(d.track) && !d.group.length) newTrack = laneEl.dataset.track;
+      if (laneEl && isAudioTrack(laneEl.dataset.track) && isAudioTrack(d.track) && !d.group.length && !trackLocked(store.project,laneEl.dataset.track)) newTrack = laneEl.dataset.track;
       store.update(
         (pr) => {
           const it = pr[d.track].find((x) => x.id === d.id);
@@ -808,7 +819,7 @@ export class Timeline {
     if(track==='film' && e.altKey && !e.target.closest?.('.k-slot')) track='overlay';
     const types = [...e.dataTransfer.types];
     if (!types.includes('application/x-snowcut-media') && !types.includes('Files')) return;
-    if (track === 'titles' || track === 'blur') return;
+    if (track === 'titles' || track === 'blur' || trackLocked(store.project,track)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
     const t = this.timeAt(e.clientX);
@@ -839,7 +850,7 @@ export class Timeline {
     if(track==='film' && e.altKey && !e.target.closest?.('.k-slot')) track='overlay';
     const slotEl = e.target.closest?.('.k-slot');
     this.clearDropHint();
-    if (track === 'titles' || track === 'blur') return;
+    if (track === 'titles' || track === 'blur' || trackLocked(store.project,track)) return;
     e.preventDefault();
     const t = this.timeAt(e.clientX);
     const id = e.dataTransfer.getData('application/x-snowcut-media');
@@ -874,6 +885,7 @@ export class Timeline {
 
   /** Adds a media item to a track at time t (film: nearest slot). */
   addMediaAt(mediaId, track, t) {
+    if(trackLocked(store.project,track))return;
     const m = store.mediaById(mediaId);
     if (!m) return;
     if (track === 'overlay') {

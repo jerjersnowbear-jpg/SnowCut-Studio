@@ -442,3 +442,7 @@ pre.chapters { background: #0f1217; border: 1px solid #262c36; border-radius: 8p
 .track-toggle.active{color:#eac57d;border-color:#eac57d;background:#403521;}
 .track-name{width:90px;background:var(--panel);color:var(--text);border:1px solid var(--gold);font:inherit;}
 .se-box.k-title{border-color:#eac57d;cursor:move;}
+
+.tl-body{grid-template-columns:154px minmax(0,1fr);}
+.tl-lane.locked .clip{cursor:not-allowed;opacity:.7;}
+.tl-lane.hidden-visual .clip{filter:saturate(.25);opacity:.65;}

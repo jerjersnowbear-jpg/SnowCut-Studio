@@ -1,5 +1,5 @@
 // Media library: import, probe, thumbnails, preview-proxies, drag to timeline.
-import { store, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, filmTiming } from './store.js';
+import { store, makeFilmClip, makeAudioClip, makeSfxClip, makeOverlay, fillSlot, filmTiming, ovDur, trackLocked } from './store.js';
 import { el, icon, fmtDuration, uid, toast, mediaUrl } from './util.js';
 
 const basename = (p) => p.split(/[\\/]/).pop();
@@ -206,6 +206,7 @@ export class Library {
 
   placeAll(list, target) {
     const { track, time } = target;
+    if(trackLocked(store.project,track))return toast('Track is locked.','error');
     const added = [];
     store.update((p) => {
       let t = time ?? 0;
@@ -217,14 +218,15 @@ export class Library {
       }
       for (const m of list) {
         if (track === 'overlay' && m.kind !== 'audio') {
-          p.overlay.push(makeOverlay(m, t, 'full'));
-          t += m.kind === 'image' ? 4 : Math.min(m.duration || 4, 8);
+          const o=makeOverlay(m,t,'full');p.overlay.push(o);
+          t+=ovDur(o);
           continue;
         }
-        if (m.kind === 'audio' || track === 'voice' || track === 'music') {
+        if (m.kind === 'audio' || ['voice','music','sfx'].includes(track)) {
           if (m.kind === 'image') continue;
-          const tr = track === 'voice' ? 'voice' : 'music';
-          const c = makeAudioClip(m, t);
+          const tr = ['voice','music','sfx'].includes(track)?track:'music';
+          if(m.kind==='video'&&!m.hasAudio)continue;
+          const c = tr==='sfx'?makeSfxClip(m,t):makeAudioClip(m,t);
           p[tr].push(c);
           t += m.duration || 0;
         } else {
@@ -240,6 +242,7 @@ export class Library {
   }
 
   addToFilm(m) {
+    if(trackLocked(store.project,'film'))return toast('Track is locked.','error');
     const clip = makeFilmClip(m);
     // Insert after the clip under the playhead, or at the end.
     const time = this.actions.time?.() ?? 0;
@@ -254,12 +257,14 @@ export class Library {
   }
 
   addToOverlay(m, mode = 'full') {
+    if(trackLocked(store.project,'overlay'))return toast('Track is locked.','error');
     const o = makeOverlay(m, this.actions.time?.() ?? 0, mode);
     store.update((p) => p.overlay.push(o));
     store.select({ track: 'overlay', id: o.id });
   }
 
   async addToAudio(m, track) {
+    if(trackLocked(store.project,track))return toast('Track is locked.','error');
     if (m.kind === 'video' && !m.wave) {
       m.wave = await window.snow.waveform(m.path);
     }

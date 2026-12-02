@@ -1,5 +1,5 @@
 // Right-hand panel: Look, Titles, Audio and the selected clip.
-import { store, filmTiming, clipDur, aDur, ovDur, srcDur, makeTitle, makeTitleCard, fillSlot, TRANSITIONS, MOTIONS, TITLE_ANIMS, NO_COLOR, ASPECTS } from './store.js';
+import { store, filmTiming, trackLocked, clipDur, aDur, ovDur, srcDur, makeTitle, makeTitleCard, fillSlot, TRANSITIONS, MOTIONS, TITLE_ANIMS, NO_COLOR, ASPECTS } from './store.js';
 import { PRESETS, LETTERBOX, lookFunction, applyToImageData, parseCube, matchColor } from './looks.js';
 import { TITLE_STYLES, TITLE_COLORS, CARD_COLORS, drawTitle, drawTitleCard } from './overlays.js';
 import { groupWords, captionsToTitles, toSrt } from './captions.js';
@@ -776,6 +776,7 @@ export class Inspector {
       return;
     }
     const p = store.project;
+    if(trackLocked(p,sel.track)){this.body.append(hint('This track is locked. Unlock it using L on the timeline header.'));return;}
     const delBtn = el('button', { class: 'btn small danger', html: `${icon('trash', 14)} Delete`, onclick: () => this.actions.deleteSelected?.() });
 
     if (sel.track === 'markers') {
@@ -1023,6 +1024,7 @@ export class Inspector {
     this.body.append(
       sec(
         'Blend',
+        ...(o.mode==='full'?[el('div',{class:'row two'},el('label',{},'Blend mode'),seg([['normal','Normal'],['multiply','Multiply'],['screen','Screen'],['overlay','Overlay'],['softlight','Soft light'],['difference','Difference']],o.blendMode||'normal',v=>upd(pp=>(get(pp).blendMode=v),'blend-mode'),'wrap'))]:[hint('Blend modes apply to full-frame film layers.')]),
         slider({ label: 'Opacity', min: 0.05, max: 1, value: o.opacity ?? 1, fmt: pct, def: 1, onInput: (v) => upd((pp) => (get(pp).opacity = v), 'oop') }),
         slider({ label: 'Fade in', min: 0, max: 2, step: 0.1, value: o.fadeIn || 0, fmt: secs, def: 0.3, onInput: (v) => upd((pp) => (get(pp).fadeIn = v), 'ofi') }),
         slider({ label: 'Fade out', min: 0, max: 2, step: 0.1, value: o.fadeOut || 0, fmt: secs, def: 0.3, onInput: (v) => upd((pp) => (get(pp).fadeOut = v), 'ofo') })
@@ -1032,18 +1034,20 @@ export class Inspector {
     const timing = sec('Timing', el('div', { class: 'row two' }, el('label', {}, 'Starts at'), numField(o.start, 0.1, 0, 36000, (v) => upd((pp) => (get(pp).start = v), 'ost'))));
     if (o.kind === 'video') {
       timing.append(
-        slider({label:'Playback speed',min:0.25,max:4,step:0.05,value:o.speed||1,fmt:v=>`${v.toFixed(2)}x`,def:1,onInput:v=>upd(pp=>(get(pp).speed=v),'ospeed')}),
+        slider({label:'Playback speed',min:0.25,max:4,step:0.05,value:o.speed||1,fmt:v=>`${v.toFixed(2)}x`,def:1,onInput:v=>upd(pp=>{const x=get(pp);x.speed=v;x.ramp=null;},'ospeed')}),
         el('div', { class: 'row two' }, el('label', {}, 'Start in file'), numField(o.in || 0, 0.1, 0, (m?.duration || o.out) - 0.2, (v) => upd((pp) => {
           const c = get(pp);
           const len = c.out - c.in;
           c.in = v;
           c.out = Math.min(m?.duration || v + len, v + len);
         }, 'oin'))),
-        el('div', { class: 'row two' }, el('label', {}, 'Duration'), numField(ovDur(o),0.1,0.05,((m?.duration||9999)-(o.in||0))/(o.speed||1),v=>upd(pp=>{const x=get(pp);x.out=Math.min(m?.duration||Infinity,x.in+v*(x.speed||1));},'odur')))
+        o.ramp ? hint('Ramp duration: '+fmtTime(ovDur(o))+'. Turn the ramp off to trim or split.') : el('div', { class: 'row two' }, el('label', {}, 'Duration'), numField(ovDur(o),0.1,0.05,((m?.duration||9999)-(o.in||0))/(o.speed||1),v=>upd(pp=>{const x=get(pp);x.out=Math.min(m?.duration||Infinity,x.in+v*(x.speed||1));},'odur')))
       );
-      if (m?.hasAudio) timing.append(slider({ label: 'Its sound', min: 0, max: 1.5, value: o.volume || 0, fmt: (v) => (v ? pct(v) : 'Muted'), def: 0, onInput: (v) => upd((pp) => (get(pp).volume = v), 'ovol') }));
+      timing.append(el('div',{class:'row two'},el('label',{},'Speed ramp'),seg(RAMPS.map(x=>[x.id,x.name]),o.ramp?RAMPS.find(x=>x.ramp?.from===o.ramp.from&&x.ramp?.to===o.ramp.to)?.id||'fs':'off',id=>{const preset=RAMPS.find(x=>x.id===id);upd(pp=>(get(pp).ramp=preset?.ramp?{...preset.ramp}:null),'oramp');this.render();},'wrap')));
+      if(o.ramp)timing.append(hint('Audio is muted during a variable-speed ramp.'));
+      if (m?.hasAudio && !o.ramp) timing.append(slider({ label: 'Its sound', min: 0, max: 1.5, value: o.volume || 0, fmt: (v) => (v ? pct(v) : 'Muted'), def: 0, onInput: (v) => upd((pp) => (get(pp).volume = v), 'ovol') }));
     } else timing.append(el('div', { class: 'row two' }, el('label', {}, 'Duration'), numField(o.dur, 0.5, 0.5, 600, (v) => upd((pp) => (get(pp).dur = v), 'odur'))));
-    if(o.kind==='video')timing.append(hint('Slip moves the source in/out without moving the clip on the timeline.'),
+    if(o.kind==='video' && !o.ramp)timing.append(hint('Slip moves the source in/out without moving the clip on the timeline.'),
       el('div',{class:'btn-row'},...[-1,-0.1,0.1,1].map(delta=>el('button',{class:'btn small',onclick:()=>{store.update(pp=>{const x=get(pp);const len=x.out-x.in;const begin=clamp(x.in+delta,0,Math.max(0,(m?.duration||x.out)-len));x.in=begin;x.out=begin+len;});this.render();}},(delta>0?'+':'')+delta+'s'))));
     timing.append(el('div', { class: 'btn-row', style: { marginTop: '6px' } }, el('button', { class: 'btn small', onclick: () => upd((pp) => (get(pp).start = this.preview.time), 'ost') }, 'Start at playhead'), el('button', { class: 'btn small', onclick: () => this.actions.duplicate?.() }, 'Duplicate'), delBtn));
     this.body.append(timing, sec(['Color', el('button', { class: 'btn small ghost', onclick: () => upd((pp) => (get(pp).color = { ...NO_COLOR }), 'ocreset') }, 'Reset')], ...colorSliders(o, get, `oc-${o.id}`)));

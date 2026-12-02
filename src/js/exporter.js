@@ -1,5 +1,5 @@
 // Export dialog (with presets) and the render-job builder.
-import { store, filmTiming, projectDuration, audioEnabled, mixerFx, aDur, ovDur, srcDur, clipDur, frameSize, ASPECTS } from './store.js';
+import { store, filmTiming, projectDuration, audioEnabled, mixerFx, trackHidden, clipIsRamped, aDur, ovDur, srcDur, clipDur, frameSize, ASPECTS } from './store.js';
 import { bakeLut, isIdentity, lutToCube, lutKey, letterboxBar } from './looks.js';
 import { drawFrame, frameNeeded, drawTitle, drawTitleCard, drawCredits, titleChars, typeRate, watermarkRect } from './overlays.js';
 import { pipBox, pipBoxAt, colorFor } from './preview.js';
@@ -86,7 +86,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
   let slots = 0;
   for (const it of timing.items) {
     const c = it.clip;
-    const base = { dur: it.dur, transition: c.transition, volume: (c.volume ?? 1) * (p.audio.clipVolume ?? 1), muted: !audioEnabled(p,'film',c) };
+    const base = { hidden:trackHidden(p,'film'),dur: it.dur, transition: c.transition, volume: (c.volume ?? 1) * (p.audio.clipVolume ?? 1), muted: !audioEnabled(p,'film',c) };
     if (c.kind === 'title' || c.kind === 'slot') {
       if (c.kind === 'slot') slots++;
       const name = `card_${cards++}.png`;
@@ -122,7 +122,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     }
     const d = ovDur(o);
     const color = colorFor(o, m, true);
-    const out = { kind: o.kind, path: m.path, alpha: !!m.alpha, in: o.in || 0, dur: d, srcDur: o.kind === 'video' ? srcDur(o) : d, speed: o.speed || 1, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 && audioEnabled(p,'overlay',o) ? { volume: o.volume } : null };
+    const out = { kind: o.kind, path: m.path, hidden:trackHidden(p,'overlay'), blendMode:o.mode==='full'?o.blendMode||'normal':'normal', ramp:o.ramp||null, alpha: !!m.alpha, in: o.in || 0, dur: d, srcDur: o.kind === 'video' ? srcDur(o) : d, speed: o.speed || 1, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 && audioEnabled(p,'overlay',o) && !clipIsRamped(o) ? { volume: o.volume } : null };
     const K = o.keys || {};
     out.keys = {};
     if (K.opacity?.length) out.keys.opacity = K.opacity;
@@ -176,7 +176,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
   // Privacy blur boxes, in pixels and timeline seconds.
   const blurs = [];
   (p.blur || []).forEach((bl, j) => {
-    if (!(bl.dur > 0) || bl.start >= total) return;
+    if (trackHidden(p,'blur') || !(bl.dur > 0) || bl.start >= total) return;
     let pts = (bl.pts || []).map((q) => ({ t: bl.start + q.t, x: q.x, y: q.y, s: 1 }));
     if (other) {
       // Blur boxes are placed on the project's picture: follow the same spot
@@ -240,7 +240,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
       frame = 'frame.png';
     }
     p.titles
-      .filter((t) => t.start < total && t.dur > 0 && !(captionsAsFile && t.caption))
+      .filter((t) => !trackHidden(p,'titles') && t.start < total && t.dur > 0 && !(captionsAsFile && t.caption))
       .map((t) => (t.caption && capLang && t.tr?.[capLang] != null ? { ...t, text: t.tr[capLang] } : t))
       .sort((a, b) => a.start - b.start)
       .forEach((t, i) => {

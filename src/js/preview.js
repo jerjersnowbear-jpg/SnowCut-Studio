@@ -2,7 +2,7 @@
 // the timeline, mixes their audio with Web Audio (with level meters), and
 // draws the picture through the WebGL compositor plus a 2D overlay layer
 // (vignette, letterbox, titles, watermark, fades).
-import { store, filmTiming, projectDuration, audioEnabled, mixerFx, aDur, ovDur, localToSrc, srcToLocal, speedAt, clipIsRamped, envAt, frameSize } from './store.js';
+import { store, filmTiming, projectDuration, audioEnabled, mixerFx, trackHidden, aDur, ovDur, localToSrc, srcToLocal, speedAt, clipIsRamped, envAt, frameSize } from './store.js';
 import { Compositor, placeRect, motionWindow, applyWindow } from './gl.js';
 import { bakeLut, isIdentity, parseCube, lutKey } from './looks.js';
 import { letterboxBar } from './looks.js';
@@ -485,7 +485,7 @@ export class Preview {
       else rec = this.element(c.id, c.kind, sourceFor(m, c, 'film'));
       live.add(c.id);
       const isActive = time >= it.start && time < it.end;
-      if (isActive) active.push({ it, rec, media: m });
+      if (isActive && !trackHidden(project,'film')) active.push({ it, rec, media: m });
       if (rec.media) {
         const local = Math.max(0, time - it.start);
         this.applyFx(rec, presetStages(c.voicePreset));
@@ -510,10 +510,10 @@ export class Preview {
       const rec = this.element(o.id, o.kind, sourceFor(m, o, 'overlay'));
       live.add(o.id);
       const isActive = time >= o.start && time < o.start + d;
-      if (isActive) ovActive.push({ o, rec, m, d });
+      if (isActive && !trackHidden(project,'overlay')) ovActive.push({ o, rec, m, d });
       if (rec.media) {
         this.syncMedia(rec, (o.in || 0) + localToSrc(o, Math.max(0,time-o.start)), isActive, speedAt(o,Math.max(0,time-o.start)));
-        this.setGain(rec, isActive && audible && audioEnabled(project,'overlay',o) ? (o.volume || 0) * master : 0);
+        this.setGain(rec, isActive && audible && audioEnabled(project,'overlay',o) && !clipIsRamped(o) ? (o.volume || 0) * master : 0);
       }
     }
 
@@ -631,7 +631,7 @@ export class Preview {
         overlays.push({ source, slot: `ov_${o.id}`, outer, inner, edge: hexRgba(o.border?.color, b > 0 ? 1 : 0), opacity, lut, key, mask });
       } else {
         const mask = o.mask ? { source: this.maskCanvas(o, W, H), mode: 'frame' } : null;
-        overlays.push({ source, slot: `ov_${o.id}`, outer: [0, 0, 1, 1], inner: placeRect(w, h, W, H, o.fit, o.frame), edge: [0, 0, 0, m.alpha ? 0 : 1], opacity, lut, key, mask });
+        overlays.push({ source, slot: `ov_${o.id}`, outer: [0, 0, 1, 1], inner: placeRect(w, h, W, H, o.fit, o.frame), edge: [0, 0, 0, m.alpha ? 0 : 1], opacity, lut, key, mask, blendMode:o.blendMode||'normal' });
       }
     }
     if (leak && leak.alpha > 0) {
@@ -655,8 +655,9 @@ export class Preview {
       if (b) draw(b, progress);
       for (const o of overlays) {
         g.globalAlpha = o.opacity;
+        g.globalCompositeOperation=({'softlight':'soft-light',multiply:'multiply',screen:'screen',overlay:'overlay',difference:'difference'})[o.blendMode]||'source-over';
         g.drawImage(o.source, o.inner[0] * W, o.inner[1] * H, o.inner[2] * W, o.inner[3] * H);
-        g.globalAlpha = 1;
+        g.globalAlpha = 1;g.globalCompositeOperation='source-over';
       }
     }
 
@@ -665,7 +666,7 @@ export class Preview {
     ov.clearRect(0, 0, W, H);
     if (this.frameCache?.on && this.frameCache.canvas) ov.drawImage(this.frameCache.canvas, 0, 0);
     const capLang = project.captions?.lang || '';
-    for (const t0 of project.titles) {
+    for (const t0 of trackHidden(project,'titles')?[]:project.titles) {
       const al = titleAlpha(t0, time);
       if (al <= 0 || t0.start >= total) continue;
       const t = t0.caption && capLang && t0.tr?.[capLang] != null ? { ...t0, id: `${t0.id}_${capLang}`, text: t0.tr[capLang] } : t0;
@@ -744,6 +745,7 @@ export class Preview {
   /** Privacy blur boxes active at time t, in the compositor's format. */
   blurRegions(time, W, H) {
     const out = [];
+    if(trackHidden(store.project,'blur'))return out;
     for (const bl of store.project.blur || []) {
       if (time < bl.start || time >= bl.start + bl.dur) continue;
       const pos = blurPosAt(bl, time - bl.start);
