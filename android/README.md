@@ -23,3 +23,10 @@ gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 APK: app/build/outputs/apk/debug/app-debug.apk.
 CI workflow on the android branch uploads a signed debug APK and SHA256 after compile, unit tests, lint and signature verification. No public release is automatically published.
+
+## 4.2.1 changes
+- 40-step in-session undo/redo, split at playhead, repeated layer reorder fix.
+- Validated source trims and disk-space preflight.
+- Title animations: fade, rise, typewriter (Unicode code points).
+- Rendered local video/audio review without saving to gallery. Still not a real-time timeline playback engine.
+- Responsive preview height. Existing 60-second/16-layer/720p workload cap remains.

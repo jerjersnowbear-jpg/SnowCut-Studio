@@ -5,21 +5,21 @@ import java.util.*;
 
 final class Project {
  static final class Layer {
-  String type,name,uri="",text="";
-  long start=0,duration=5000,offset=0;
+  String type,name,uri="",text="",animation="none";
+  long start=0,duration=5000,offset=0,sourceDuration=0;
   float x=.5f,y=.5f,scale=1f,volume=1f,opacity=1f;
   Layer(String t,String n){type=t;name=n;}
   boolean active(long ms){return Timeline.active(start,duration,ms);}
   boolean visual(){return !type.equals("audio");}
   JSONObject json() throws JSONException {
    return new JSONObject().put("type",type).put("name",name).put("uri",uri).put("text",text)
-    .put("start",start).put("duration",duration).put("offset",offset).put("x",x).put("y",y)
+    .put("start",start).put("duration",duration).put("offset",offset).put("sourceDuration",sourceDuration).put("animation",animation).put("x",x).put("y",y)
     .put("scale",scale).put("volume",volume).put("opacity",opacity);
   }
   static Layer read(JSONObject o)throws JSONException {
    String t=o.getString("type");if(!Arrays.asList("video","image","audio","title").contains(t))throw new JSONException("Unknown layer");
    Layer l=new Layer(t,o.getString("name"));l.uri=o.optString("uri");l.text=o.optString("text");
-   l.start=o.getLong("start");l.duration=o.getLong("duration");l.offset=Math.max(0,o.optLong("offset"));
+   l.start=o.getLong("start");l.duration=o.getLong("duration");l.offset=Math.max(0,o.optLong("offset"));l.sourceDuration=o.optLong("sourceDuration",0);l.animation=o.optString("animation","none");if(!Arrays.asList("none","fade","rise","typewriter").contains(l.animation))l.animation="none";if(l.sourceDuration>0&&(t.equals("video")||t.equals("audio")))Timeline.sourceRange(l.offset,l.duration,l.sourceDuration);
    Timeline.end(l.start,l.duration); l.x=Timeline.clamp((float)o.optDouble("x",.5),0,1);l.y=Timeline.clamp((float)o.optDouble("y",.5),0,1);
    l.scale=Timeline.clamp((float)o.optDouble("scale",1),.1f,2);l.volume=Timeline.clamp((float)o.optDouble("volume",1),0,2);l.opacity=Timeline.clamp((float)o.optDouble("opacity",1),0,1);
    if(!t.equals("title")&&!"content".equals(Uri.parse(l.uri).getScheme()))throw new JSONException("Only local document URIs are supported");

@@ -18,6 +18,8 @@ final class Exporter {
  private void check() throws IOException {if(cancel.get()||Thread.currentThread().isInterrupted())throw new IOException("Export cancelled");}
  File run()throws Exception{
   if(p.duration()==0)throw new IOException("Timeline is empty");
+  if(ctx.getCacheDir().getUsableSpace()<Math.max(50_000_000L,p.duration()*2500L))throw new IOException("Insufficient free storage for export");
+  for(Project.Layer l:p.layers){check();if(l.type.equals("video")||l.type.equals("audio")){try(MediaMetadataRetriever r=new MediaMetadataRetriever()){r.setDataSource(ctx,Uri.parse(l.uri));String d=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);Timeline.sourceRange(l.offset,l.duration,Long.parseLong(d));}catch(Exception err){throw new IOException("Check source trim or file access: "+l.name,err);}}}
   File v=File.createTempFile("snow-video-", ".mp4",ctx.getCacheDir()),a=File.createTempFile("snow-audio-", ".mp4",ctx.getCacheDir()),out=File.createTempFile("snow-export-", ".mp4",ctx.getCacheDir());
   boolean ok=false;
   try{video(v);check();audio(a);check();merge(v,a,out);check();ok=true;progress.accept(100);return out;}

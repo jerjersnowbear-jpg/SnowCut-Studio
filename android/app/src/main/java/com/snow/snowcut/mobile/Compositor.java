@@ -19,8 +19,9 @@ final class Compositor implements AutoCloseable {
    paint.setAlpha(Math.round(l.opacity*255));
    if(l.type.equals("title")){
     paint.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD));paint.setTextSize(w*.075f*l.scale);paint.setTextAlign(Paint.Align.CENTER);
-    paint.setColor(Color.WHITE);paint.setAlpha(Math.round(l.opacity*255));paint.setShadowLayer(5,2,3,Color.BLACK);
-    String[] lines=l.text.split("\\n",-1);float y=l.y*h-(lines.length-1)*paint.getTextSize()*.55f;
+    paint.setColor(Color.WHITE);long elapsed=time-l.start;float fade=Math.min(1f,Math.min(elapsed,Math.max(0,l.duration-elapsed))/Math.max(1f,Math.min(400f,l.duration/2f)));paint.setAlpha(Math.round(l.opacity*255*(l.animation.equals("fade")?fade:1f)));paint.setShadowLayer(5,2,3,Color.BLACK);
+    String text=l.text;if(l.animation.equals("typewriter")){int count=text.codePointCount(0,text.length());int visible=Math.min(count,(int)(count*Math.min(1.0,elapsed/Math.max(1.0,l.duration*.65))));text=text.substring(0,text.offsetByCodePoints(0,visible));}
+    String[] lines=text.split("\\n",-1);float y=l.y*h-(lines.length-1)*paint.getTextSize()*.55f;if(l.animation.equals("rise"))y+=h*.12f*(1-Math.min(1f,elapsed/500f));
     for(String line:lines){canvas.drawText(line,l.x*w,y,paint);y+=paint.getTextSize()*1.1f;}paint.clearShadowLayer();continue;
    }
    Bitmap b;boolean transientFrame=l.type.equals("video");
