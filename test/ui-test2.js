@@ -127,7 +127,7 @@ const log = (...a) => console.log(...a);
   }, outFile);
   log('export', JSON.stringify(res).slice(0, 300));
   log('errors', errors.length ? errors.join('\n') : 'none');
-  await app.close();
+  await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
 })().catch((e) => {
   console.error('FAIL', e);
   process.exit(1);

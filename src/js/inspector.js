@@ -5,11 +5,13 @@ import { TITLE_STYLES, TITLE_COLORS, CARD_COLORS, drawTitle, drawTitleCard } fro
 import { groupWords, captionsToTitles, toSrt } from './captions.js';
 import { captionJob } from './exporter.js';
 import { el, icon, fmtTime, clamp, debounce, toast } from './util.js';
+import { renderSmart, filmClipExtras, voicePresetRow, overlayExtras, renderBlur, captionsExtras, titleFontRow, audioExtras } from './inspector3.js';
 
 const TABS = [
   { id: 'look', name: 'Look', icon: 'sparkle' },
   { id: 'titles', name: 'Titles', icon: 'text' },
   { id: 'audio', name: 'Audio', icon: 'volume' },
+  { id: 'smart', name: 'Smart', icon: 'wand' },
   { id: 'selected', name: 'Clip', icon: 'film' },
 ];
 
@@ -21,6 +23,11 @@ const TX_SWATCH = {
   wipe: 'linear-gradient(90deg,#6cb8ff 60%,#e6c17a 60%)',
   slide: 'linear-gradient(90deg,#6cb8ff 30%,#222 30%,#222 34%,#e6c17a 34%)',
   circle: 'radial-gradient(circle,#e6c17a 35%,#6cb8ff 37%)',
+  zoom: 'radial-gradient(circle,#6cb8ff 10%,#e6c17a 60%)',
+  whip: 'linear-gradient(90deg,#6cb8ff,#9aa 40%,#bba 60%,#e6c17a)',
+  glitch: 'repeating-linear-gradient(90deg,#6cb8ff 0 4px,#ff4d8d 4px 6px,#e6c17a 6px 10px)',
+  leak: 'radial-gradient(circle at 80% 30%,#ffb04a,#ff6b4a 35%,#6cb8ff 70%)',
+  burn: 'radial-gradient(circle,#fff6d8 10%,#ff8a2a 35%,#5a1400 70%)',
 };
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2, 4];
 const RAMPS = [
@@ -156,6 +163,8 @@ export class Inspector {
     this.tabsEl = root.querySelector('#tabs');
     this.body = root.querySelector('#tabBody');
     this.tasks = new Map();
+    this.refreshers = [];
+    let lastRefresh = 0;
     this.tts = { engine: localStorage.getItem('snowcut.tts') || 'piper', voice: localStorage.getItem('snowcut.ttsVoice') || '', rate: 1, text: '' };
     this.cap = { include: 'voice', lang: 'en', model: 'base', style: null };
     for (const t of TABS) this.tabsEl.append(el('button', { 'data-tab': t.id, html: `${icon(t.icon, 15)}<span>${t.name}</span>`, onclick: () => this.show(t.id) }));
@@ -176,6 +185,12 @@ export class Inspector {
     });
     preview.onTime((t, playing) => {
       if (this.tab === 'look' && !playing) this.refreshTiles();
+      const now = performance.now();
+      if (now - lastRefresh > 80) {
+        lastRefresh = now;
+        if (this.tab === 'selected') for (const fn of this.refreshers) fn();
+        if (this.tab === 'smart') this.highlightWord?.(t);
+      }
     });
     window.snow.onTaskProgress((d) => {
       this.tasks.set(d.task, d);
@@ -195,9 +210,12 @@ export class Inspector {
   render() {
     const scroll = this.body.scrollTop;
     this.body.replaceChildren();
+    this.refreshers = [];
+    this.highlightWord = null;
     if (this.tab === 'look') this.renderLook();
     else if (this.tab === 'titles') this.renderTitles();
     else if (this.tab === 'audio') this.renderAudio();
+    else if (this.tab === 'smart') renderSmart(this);
     else this.renderSelected();
     this.body.scrollTop = scroll;
   }
@@ -343,6 +361,8 @@ export class Inspector {
       grid.append(
         this.styleTile(s.id, makeTitle(s.id, 0), () => {
           const t = makeTitle(s.id, this.preview.time);
+          const bf = s.id === 'caption' || s.id === 'shorts' ? p.brand?.captionFont : p.brand?.titleFont;
+          if (bf) t.font = bf;
           store.update((pp) => pp.titles.push(t));
           store.select({ track: 'titles', id: t.id });
           this.actions.focusTitleText?.();
@@ -403,6 +423,8 @@ export class Inspector {
         hint('Runs on your PC, free and private. The first time it downloads the speech engine (about 150 MB for Standard, 470 MB for High). Captions land on the Titles track so you can fix any word.')
       )
     );
+    const ce = captionsExtras(this);
+    if (ce) this.body.append(ce);
 
     if (p.titles.length) {
       const list = el('div', { class: 'btn-row', style: { flexDirection: 'column', alignItems: 'stretch' } });
@@ -427,7 +449,7 @@ export class Inspector {
     }
   }
 
-  async makeCaptions() {
+  async makeCaptions(opts = {}) {
     const p = store.project;
     if (!p.film.length) return toast('Add clips to the Film track first.', 'error');
     const include = this.cap.include === 'both' ? ['voice', 'clips'] : [this.cap.include];
@@ -435,13 +457,14 @@ export class Inspector {
     this.busyCaptions = true;
     this.render();
     try {
-      const model = this.cap.lang === 'en' ? `${this.cap.model}.en` : this.cap.model;
+      const model = this.cap.lang === 'en' && !opts.translate ? `${this.cap.model}.en` : this.cap.model;
       const { job, files } = await captionJob();
-      const words = await window.snow.captions(job, files, { include, model, language: this.cap.lang === 'en' ? 'en' : 'auto' });
+      const words = await window.snow.captions(job, files, { include, model, language: this.cap.lang === 'en' && !opts.translate ? 'en' : 'auto', translate: !!opts.translate });
       if (!words.length) throw new Error('No speech was found.');
       const vertical = this.cap.style === 'shorts';
       const caps = groupWords(words, vertical ? { maxChars: 18, maxDur: 1.8, gap: 0.45 } : { maxChars: 40, maxDur: 3.4 });
       const titles = captionsToTitles(caps, this.cap.style, vertical ? '#ffe14d' : '#ffffff');
+      if (p.brand?.captionFont) for (const t of titles) t.font = p.brand.captionFont;
       store.update((pp) => (pp.titles = [...pp.titles.filter((t) => !t.caption), ...titles]));
       toast(`Added ${titles.length} captions`, 'ok');
     } catch (e) {
@@ -452,9 +475,9 @@ export class Inspector {
     }
   }
 
-  async exportSrt() {
-    const caps = store.project.titles.filter((t) => t.caption);
-    const path = await window.snow.saveText(`${store.project.name} captions.srt`, toSrt(caps), 'srt');
+  async exportSrt(lang = '') {
+    const caps = store.project.titles.filter((t) => t.caption).map((t) => (lang && t.tr?.[lang] != null ? { ...t, text: t.tr[lang] } : t));
+    const path = await window.snow.saveText(`${store.project.name} captions${lang ? `.${lang}` : ''}.srt`, toSrt(caps), 'srt');
     if (path) toast('Captions saved', 'ok');
   }
 
@@ -526,6 +549,7 @@ export class Inspector {
     );
     if (mm && !mm.beats) this.actions.analyzeBeats?.(mm);
     this.body.append(this.ttsSection());
+    this.body.append(audioExtras(this));
     this.body.append(
       sec(
         'Add sound',
@@ -703,7 +727,8 @@ export class Inspector {
       sub,
       el('div', { style: { height: '10px' } }),
       el('div', { class: 'row two' }, el('label', {}, 'Color'), colors),
-      slider({ label: 'Size', min: 0.5, max: 1.8, value: src.size || 1, fmt: pct, def: 1, onInput: (v) => upd((p) => (getT(p).size = v), `size-${t.id}`) })
+      slider({ label: 'Size', min: 0.5, max: 1.8, value: src.size || 1, fmt: pct, def: 1, onInput: (v) => upd((p) => (getT(p).size = v), `size-${t.id}`) }),
+      titleFontRow(src, getT)
     );
     if (isCard) {
       const bgs = el('div', { class: 'swatches' });
@@ -755,6 +780,7 @@ export class Inspector {
 
     if (sel.track === 'film') return this.renderFilmClip(item, delBtn);
     if (sel.track === 'overlay') return this.renderOverlay(item, delBtn);
+    if (sel.track === 'blur') return renderBlur(this, item, delBtn);
 
     if (sel.track === 'titles') {
       this.body.append(el('div', { class: 'sel-head' }, el('div', {}, el('div', { class: 't' }, item.caption ? 'Caption' : 'Title'), el('div', { class: 's' }, `${fmtTime(item.start)} to ${fmtTime(item.start + item.dur)}`))));
@@ -886,6 +912,8 @@ export class Inspector {
           hint('A slow zoom or pan brings photos and still shots to life.')
         )
       );
+      this.extras = filmClipExtras(this, item);
+      if (this.extras[0]?.classList.contains('keysec')) this.body.append(this.extras.shift());
       const colorSec = sec(['Color for this clip', el('button', { class: 'btn small ghost', onclick: () => upd((pp) => (get(pp).color = { ...NO_COLOR }), 'creset') }, 'Reset')], ...colorSliders(item, get, `cc-${item.id}`));
       colorSec.append(
         el(
@@ -913,8 +941,10 @@ export class Inspector {
       );
       const sound = sec('Clip sound');
       if (m && !m.hasAudio) sound.append(hint('This video has no sound.'));
-      else sound.append(toggle('Mute this clip', item.muted, (v) => upd((pp) => (get(pp).muted = v), 'mute')), slider({ label: 'Volume', min: 0, max: 2, value: item.volume ?? 1, fmt: pct, def: 1, onInput: (v) => upd((pp) => (get(pp).volume = v), `vol-${item.id}`) }));
+      else sound.append(toggle('Mute this clip', item.muted, (v) => upd((pp) => (get(pp).muted = v), 'mute')), slider({ label: 'Volume', min: 0, max: 2, value: item.volume ?? 1, fmt: pct, def: 1, onInput: (v) => upd((pp) => (get(pp).volume = v), `vol-${item.id}`) }), voicePresetRow(item, 'film'));
       this.body.append(sound);
+      for (const x of this.extras || []) this.body.append(x);
+      this.extras = null;
     }
     this.body.append(this.transitionEditor(item, idx));
     this.body.append(el('div', { class: 'btn-row' }, el('button', { class: 'btn small', html: `${icon('scissors', 14)} Split`, onclick: () => this.actions.split?.() }), el('button', { class: 'btn small', onclick: () => this.actions.duplicate?.() }, 'Duplicate'), delBtn));
@@ -979,6 +1009,7 @@ export class Inspector {
         slider({ label: 'Fade out', min: 0, max: 2, step: 0.1, value: o.fadeOut || 0, fmt: secs, def: 0.3, onInput: (v) => upd((pp) => (get(pp).fadeOut = v), 'ofo') })
       )
     );
+    for (const x of overlayExtras(this, o)) this.body.append(x);
     const timing = sec('Timing', el('div', { class: 'row two' }, el('label', {}, 'Starts at'), numField(o.start, 0.1, 0, 36000, (v) => upd((pp) => (get(pp).start = v), 'ost'))));
     if (o.kind === 'video') {
       timing.append(
@@ -1003,8 +1034,8 @@ export class Inspector {
       el(
         'div',
         { class: 'sel-head' },
-        el('div', { class: 'thumb', style: { background: track === 'voice' ? 'linear-gradient(135deg,#1f5f5c,#0f2f2e)' : 'linear-gradient(135deg,#3b3f8f,#1d1f48)' }, html: `<div style="display:grid;place-items:center;height:100%">${icon(track === 'voice' ? 'mic' : 'music', 20)}</div>` }),
-        el('div', { style: { minWidth: 0 } }, el('div', { class: 't' }, m?.name || 'Audio'), el('div', { class: 's' }, `${track === 'voice' ? 'Voice' : 'Music'} · ${fmtTime(aDur(item))} · starts ${fmtTime(item.start)}${track === 'music' && m?.bpm ? ` · ${m.bpm} BPM` : ''}`))
+        el('div', { class: 'thumb', style: { background: track === 'voice' ? 'linear-gradient(135deg,#1f5f5c,#0f2f2e)' : track === 'sfx' ? 'linear-gradient(135deg,#7a3d1c,#2e1608)' : 'linear-gradient(135deg,#3b3f8f,#1d1f48)' }, html: `<div style="display:grid;place-items:center;height:100%">${icon(track === 'voice' ? 'mic' : track === 'sfx' ? 'bolt' : 'music', 20)}</div>` }),
+        el('div', { style: { minWidth: 0 } }, el('div', { class: 't' }, m?.name || 'Audio'), el('div', { class: 's' }, `${track === 'voice' ? 'Voice' : track === 'sfx' ? 'Sound effect' : 'Music'} · ${fmtTime(aDur(item))} · starts ${fmtTime(item.start)}${track === 'music' && m?.bpm ? ` · ${m.bpm} BPM` : ''}`))
       )
     );
     this.body.append(
@@ -1012,7 +1043,8 @@ export class Inspector {
         'Level',
         slider({ label: 'Volume', min: 0, max: 2, value: item.volume ?? 1, fmt: pct, def: 1, onInput: (v) => upd((pr) => (get(pr).volume = v), `avol-${item.id}`) }),
         slider({ label: 'Fade in', min: 0, max: 5, step: 0.1, value: item.fadeIn || 0, fmt: secs, def: 0.5, onInput: (v) => upd((pr) => (get(pr).fadeIn = v), `afi-${item.id}`) }),
-        slider({ label: 'Fade out', min: 0, max: 8, step: 0.1, value: item.fadeOut || 0, fmt: secs, def: 1, onInput: (v) => upd((pr) => (get(pr).fadeOut = v), `afo-${item.id}`) })
+        slider({ label: 'Fade out', min: 0, max: 8, step: 0.1, value: item.fadeOut || 0, fmt: secs, def: 1, onInput: (v) => upd((pr) => (get(pr).fadeOut = v), `afo-${item.id}`) }),
+        track === 'voice' ? voicePresetRow(item, 'voice') : null
       ),
       sec(
         ['Volume curve', item.env?.length ? el('button', { class: 'btn small ghost', onclick: () => store.update((pr) => (get(pr).env = [])) }, 'Reset') : null],
@@ -1033,7 +1065,7 @@ export class Inspector {
       sec(
         'Placement',
         el('div', { class: 'row two' }, el('label', {}, 'Starts at'), numField(item.start, 0.1, 0, 36000, (v) => upd((pr) => (get(pr).start = v), 'ast'))),
-        el('div', { class: 'row two' }, el('label', {}, 'Track'), seg([['voice', 'Voice'], ['music', 'Music']], track, (id) => {
+        el('div', { class: 'row two' }, el('label', {}, 'Track'), seg([['voice', 'Voice'], ['music', 'Music'], ['sfx', 'Sound FX']], track, (id) => {
           if (id === track) return;
           store.update((pr) => {
             const c = get(pr);

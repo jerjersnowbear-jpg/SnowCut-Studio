@@ -188,7 +188,7 @@ const shot = (page, name) => page.screenshot({ path: path.join(OUT, name) });
   log('export', JSON.stringify(res).slice(0, 300));
   fs.writeFileSync(path.join(OUT, 'project.snowcut'), await S(() => window.__snowcut.store.serialize()));
   log('errors', errors.length ? errors.slice(0, 10).join('\n') : 'none');
-  await app.close();
+  await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
 })().catch((e) => {
   console.error('FAIL', e);
   process.exit(1);

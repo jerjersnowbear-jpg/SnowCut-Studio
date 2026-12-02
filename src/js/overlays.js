@@ -101,7 +101,34 @@ function hexToRgba(hex, a) {
 /**
  * Draws a title. alpha: 0..1 (fades). look: used for letterbox safe area.
  */
+/**
+ * Brand fonts: when a title has a custom font, every font the style sets is
+ * swapped for it (same weight and size). Works for preview and export alike.
+ */
+const FONT_DESC = typeof CanvasRenderingContext2D !== 'undefined' ? Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'font') : null;
+export function withFont(ctx, family, fn) {
+  if (!family || !FONT_DESC) return fn();
+  Object.defineProperty(ctx, 'font', {
+    configurable: true,
+    get() {
+      return FONT_DESC.get.call(this);
+    },
+    set(v) {
+      const m = /^(.*?\d+(?:\.\d+)?px)\s+.+$/.exec(v);
+      FONT_DESC.set.call(this, m ? `${m[1]} "${family.replace(/"/g, '')}", Inter` : v);
+    },
+  });
+  try {
+    return fn();
+  } finally {
+    delete ctx.font;
+  }
+}
+
 export function drawTitle(ctx, W, H, t, look, alpha = 1, opts = {}) {
+  return withFont(ctx, t.font, () => drawTitleInner(ctx, W, H, t, look, alpha, opts));
+}
+function drawTitleInner(ctx, W, H, t, look, alpha = 1, opts = {}) {
   if (alpha <= 0) return;
   if (t.style === 'credits') return;
   const typing = opts.reveal != null && opts.reveal < titleChars(t);
@@ -313,6 +340,9 @@ export function titleAlpha(t, time) {
 
 /** Rolling credits as one tall transparent canvas (scrolled bottom to top). */
 export function drawCredits(W, H, t) {
+  return drawCreditsInner(W, H, t, t.font || null);
+}
+function drawCreditsInner(W, H, t, family) {
   const scale = (t.size || 1) * (Math.min(W, H) / 1080);
   const color = t.color || '#ffffff';
   const lines = (t.text || '').split(/\n/);
@@ -348,6 +378,18 @@ export function drawCredits(W, H, t) {
   c.width = W;
   c.height = Math.max(2, h);
   const g = c.getContext('2d');
+  if (family) {
+    Object.defineProperty(g, 'font', {
+      configurable: true,
+      get() {
+        return FONT_DESC.get.call(this);
+      },
+      set(v) {
+        const m = /^(.*?\d+(?:\.\d+)?px)\s+.+$/.exec(v);
+        FONT_DESC.set.call(this, m ? `${m[1]} "${family.replace(/"/g, '')}", Inter` : v);
+      },
+    });
+  }
   g.fillStyle = color;
   g.textBaseline = 'top';
   g.shadowColor = 'rgba(0,0,0,0.6)';

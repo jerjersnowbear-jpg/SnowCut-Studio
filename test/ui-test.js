@@ -158,7 +158,7 @@ const root = path.join(__dirname, '..');
   fs.writeFileSync(path.join(OUT, 'project.snowcut'), saved);
 
   console.log('console errors:', errors.length ? errors.join('\n') : 'none');
-  await app.close();
+  await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
 })().catch((e) => {
   console.error(e);
   process.exit(1);

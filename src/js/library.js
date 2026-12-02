@@ -142,7 +142,7 @@ export class Library {
   async prepare(m) {
     try {
       const info = await window.snow.probe(m.path);
-      Object.assign(m, { duration: info.duration, width: info.width, height: info.height, hasAudio: info.hasAudio, fps: info.fps });
+      Object.assign(m, { duration: info.duration, width: info.width, height: info.height, hasAudio: info.hasAudio, fps: info.fps, hdr: info.hdr || null, bits: info.bits || 8 });
       m.offline = false;
       if (m.kind !== 'audio') m.thumb = await window.snow.thumbnail(m.path, m.kind, m.duration);
       if (m.kind === 'audio') m.wave = await window.snow.waveform(m.path);
@@ -157,6 +157,7 @@ export class Library {
       }
       if (m.kind === 'video' && m.hasAudio && this.usedOnAudio(m.id)) m.wave = m.wave || (await window.snow.waveform(m.path));
       m.status = 'ready';
+      if (m.kind === 'video' && (m.hdr || this.needsRaw?.(m))) this.actions.ensureRawProxy?.(m);
     } catch (err) {
       m.status = 'error';
       m.error = String(err?.message || err).replace(/^Error invoking remote method '[\w-]+': (Error: )?/, '');
@@ -165,13 +166,17 @@ export class Library {
     store.emit({ kind: 'media' });
   }
 
+  needsRaw(m) {
+    const p = store.project;
+    return [...p.film, ...p.overlay].some((c) => c.mediaId === m.id && c.color?.input && !['auto', 'rec709'].includes(c.color.input));
+  }
   usedOnAudio(id) {
     const p = store.project;
-    return [...p.voice, ...p.music].some((c) => c.mediaId === id);
+    return [...p.voice, ...p.music, ...(p.sfx || [])].some((c) => c.mediaId === id);
   }
   usedAnywhere(id) {
     const p = store.project;
-    return [...p.film, ...p.overlay, ...p.voice, ...p.music].some((c) => c.mediaId === id) || p.watermark.mediaId === id;
+    return [...p.film, ...p.overlay, ...p.voice, ...p.music, ...(p.sfx || [])].some((c) => c.mediaId === id) || p.watermark.mediaId === id;
   }
 
   placeAll(list, target) {

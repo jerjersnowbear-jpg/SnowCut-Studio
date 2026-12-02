@@ -49,30 +49,66 @@ vec3 A(vec2 p) { vec3 c = raw(texA, rectA, bgA, blurA, hasA, p); return useLutA 
 vec3 B(vec2 p) { vec3 c = raw(texB, rectB, bgB, blurB, hasB, p); return useLutB > 0.5 ? lookB(c) : c; }
 float sstep(float e0, float e1, float x) { float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
 vec3 xm(vec3 a, vec3 b, float m) { return a * m + b * (1.0 - m); }
+uniform float fxBlur;
+uniform float fxShift;
+
+vec3 comp(vec2 p) {
+  float q = 1.0 - progress;
+  if (ttype == 0 || hasB < 0.5) return A(p);
+  if (ttype == 1) return xm(A(p), B(p), q);
+  if (ttype == 2 || ttype == 3) {
+    vec3 bg = ttype == 2 ? vec3(0.0) : vec3(1.0);
+    return xm(xm(A(p), bg, sstep(0.8, 0.0, q)), xm(bg, B(p), sstep(0.2, 1.0, q)), q);
+  }
+  if (ttype == 4) return p.x > q ? B(p) : A(p);
+  if (ttype == 5 || ttype == 9) {
+    float zx = p.x - q;
+    return zx >= 0.0 ? B(vec2(zx, p.y)) : A(vec2(zx + 1.0, p.y));
+  }
+  if (ttype == 7) {
+    float zf = sstep(0.5, 1.0, q);
+    vec3 zv = A(0.5 + (p - 0.5) * zf);
+    return xm(zv, B(p), sstep(0.0, 0.5, q));
+  }
+  if (ttype == 8) {
+    float d = min(q, 1.0 - q);
+    float dist = ceil(d * 50.0) / 50.0;
+    vec2 px = p * res;
+    if (dist > 0.0) {
+      float sq = 2.0 * dist * min(res.x, res.y) / 20.0;
+      px = min((floor(px / sq) + 0.5) * sq, res - 1.0);
+    }
+    vec2 s = px / res;
+    return xm(A(s), B(s), q);
+  }
+  vec2 px = p * res;
+  vec2 h = res * 0.5;
+  float z = length(h);
+  float pp = (q - 0.5) * 3.0;
+  float sm = clamp(length(px - h) / z + pp, 0.0, 1.0);
+  return xm(A(p), B(p), sm);
+}
 
 void main() {
   vec2 p = vec2(uv.x, 1.0 - uv.y);
-  float q = 1.0 - progress;
   vec3 c;
-  if (ttype == 0 || hasB < 0.5) {
-    c = A(p);
-  } else if (ttype == 1) {
-    c = xm(A(p), B(p), q);
-  } else if (ttype == 2 || ttype == 3) {
-    vec3 bg = ttype == 2 ? vec3(0.0) : vec3(1.0);
-    c = xm(xm(A(p), bg, sstep(0.8, 0.0, q)), xm(bg, B(p), sstep(0.2, 1.0, q)), q);
-  } else if (ttype == 4) {
-    c = p.x > q ? B(p) : A(p);
-  } else if (ttype == 5) {
-    float zx = p.x - q;
-    c = zx >= 0.0 ? B(vec2(zx, p.y)) : A(vec2(zx + 1.0, p.y));
+  if (fxBlur > 0.0) {
+    // horizontal motion blur for whip pans (gaussian, sigma in pixels)
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    for (int i = -6; i <= 6; i++) {
+      float off = float(i) * fxBlur * 0.5;
+      float w = exp(-0.5 * (off * off) / (fxBlur * fxBlur));
+      acc += comp(vec2(clamp(p.x + off / res.x, 0.0, 1.0), p.y)) * w;
+      wsum += w;
+    }
+    c = acc / wsum;
   } else {
-    vec2 px = p * res;
-    vec2 h = res * 0.5;
-    float z = length(h);
-    float pp = (q - 0.5) * 3.0;
-    float sm = clamp(length(px - h) / z + pp, 0.0, 1.0);
-    c = xm(A(p), B(p), sm);
+    c = comp(p);
+  }
+  if (fxShift > 0.0) {
+    float d = fxShift / res.x;
+    c = vec3(comp(vec2(min(1.0, p.x + d), p.y)).r, c.g, comp(vec2(max(0.0, p.x - d), p.y)).b);
   }
   o = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
@@ -94,22 +130,48 @@ precision highp sampler3D;
 in vec2 fp;
 out vec4 o;
 uniform sampler2D tex;
+uniform sampler2D maskTex;
 uniform sampler3D lut;
 uniform float lutSize;
 uniform float useLut;
 uniform vec4 inner;
 uniform vec4 edge;
 uniform float opacity;
+uniform float keyOn;
+uniform vec3 keyColor;
+uniform float keySim;
+uniform float keyBlend;
+uniform int spill;
+uniform float keyFirst;
+uniform int maskMode;
+vec3 grade(vec3 v) { float n = lutSize; return texture(lut, clamp(v, 0.0, 1.0) * ((n - 1.0) / n) + 0.5 / n).rgb; }
+// Same math as FFmpeg colorkey and despill.
+float keyAlpha(vec3 v) {
+  vec3 d = (v - keyColor);
+  float diff = sqrt(dot(d, d) / 3.0);
+  return keyBlend > 0.0001 ? clamp((diff - keySim) / keyBlend, 0.0, 1.0) : (diff > keySim ? 1.0 : 0.0);
+}
+vec3 despill(vec3 v) {
+  if (spill == 1) { float m = max(v.g - (v.r * 0.5 + v.b * 0.5), 0.0); v.g -= m; }
+  if (spill == 2) { float m = max(v.b - (v.r * 0.5 + v.g * 0.5), 0.0); v.b -= m; }
+  return max(v, 0.0);
+}
 void main() {
   vec2 s = (fp - inner.xy) / inner.zw;
   vec4 c;
   if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) {
     c = edge;
   } else {
-    vec3 v = texture(tex, s).rgb;
-    if (useLut > 0.5) { float n = lutSize; v = texture(lut, clamp(v, 0.0, 1.0) * ((n - 1.0) / n) + 0.5 / n).rgb; }
-    c = vec4(v, 1.0);
+    vec4 t = texture(tex, s);
+    vec3 v = t.rgb;
+    float a = t.a;
+    if (keyOn > 0.5 && keyFirst > 0.5) { a = keyAlpha(v); v = despill(v); }
+    if (useLut > 0.5) v = grade(v);
+    if (keyOn > 0.5 && keyFirst < 0.5) { a = keyAlpha(v); v = despill(v); }
+    c = vec4(v, a);
   }
+  if (maskMode == 1) c.a *= texture(maskTex, clamp(s, 0.0, 1.0)).r;
+  if (maskMode == 2) c.a *= texture(maskTex, fp).r;
   o = vec4(c.rgb, c.a * opacity);
 }`;
 
@@ -121,14 +183,49 @@ uniform sampler2D src;
 uniform float grain;
 uniform float seed;
 uniform vec2 res;
+uniform int nreg;
+uniform vec4 reg[8];
+uniform vec4 regp[8];
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32 + seed); return fract(p.x * p.y); }
+vec3 blurAt(vec2 u, float sigma) {
+  float lod = max(0.0, log2(max(1.0, sigma * 0.5)));
+  vec3 acc = vec3(0.0);
+  float ws = 0.0;
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+    vec2 off = vec2(float(x), float(y)) * sigma * 0.6;
+    float w = exp(-0.5 * dot(off, off) / (sigma * sigma));
+    acc += textureLod(src, u + off / res, lod).rgb * w;
+    ws += w;
+  }
+  return acc / ws;
+}
 void main() {
   vec3 c = texture(src, uv).rgb;
+  vec2 tl = vec2(uv.x, 1.0 - uv.y);
+  for (int i = 0; i < 8; i++) {
+    if (i >= nreg) break;
+    vec4 r = reg[i];
+    vec4 q = regp[i];
+    vec2 l = (tl - r.xy) / r.zw;
+    if (l.x < 0.0 || l.y < 0.0 || l.x > 1.0 || l.y > 1.0) continue;
+    float a = 1.0;
+    if (q.z > 0.5) a = clamp((1.0 - length((l - 0.5) * 2.0)) * 8.0, 0.0, 1.0);
+    vec3 fx;
+    if (q.x < 0.5) fx = blurAt(uv, q.y * min(res.x, res.y));
+    else if (q.x < 1.5) {
+      vec2 n = vec2(q.y, q.w);
+      vec2 cell = (floor(l * n) + 0.5) / n;
+      vec2 ctl = r.xy + cell * r.zw;
+      float bs = r.z * res.x / n.x;
+      fx = textureLod(src, vec2(ctl.x, 1.0 - ctl.y), max(0.0, log2(bs))).rgb;
+    } else fx = vec3(0.0);
+    c = mix(c, fx, a);
+  }
   if (grain > 0.0) c += (hash(floor(uv * res) + seed * 17.0) - 0.5) * grain;
   o = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
 
-const TTYPE = { none: 0, fade: 1, black: 2, white: 3, wipe: 4, slide: 5, circle: 6 };
+const TTYPE = { none: 0, fade: 1, black: 2, white: 3, wipe: 4, slide: 5, circle: 6, zoom: 7, glitch: 8, whip: 9, leak: 1, burn: 1 };
 
 export class Compositor {
   constructor(canvas) {
@@ -283,7 +380,7 @@ export class Compositor {
    * a/b: { source, rect:[x,y,w,h], lut, blur:{rect, lod} | null, keep }
    * overlays: [{ source, slot, outer, inner, edge:[r,g,b,a], opacity, lut }]
    */
-  render({ a, b, ttype = 'none', progress = 0, overlays = [], grain = 0, seed = 0 }) {
+  render({ a, b, ttype = 'none', progress = 0, overlays = [], grain = 0, seed = 0, fx = null, regions = [] }) {
     const gl = this.gl;
     if (!gl) return;
     const W = this.canvas.width;
@@ -330,6 +427,8 @@ export class Compositor {
     gl.uniform1i(P.u.ttype, TTYPE[ttype] ?? 0);
     gl.uniform1f(P.u.progress, progress);
     gl.uniform2f(P.u.res, W, H);
+    gl.uniform1f(P.u.fxBlur, fx?.blur || 0);
+    gl.uniform1f(P.u.fxShift, fx?.shift || 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     // ---- pass 2: overlays
@@ -342,28 +441,68 @@ export class Compositor {
         const slot = o.slot || `o${i}`;
         if (!o.source) return;
         if (!this.upload(slot, o.source) && !o.keep) return;
+        // upload the mask first: upload() uses texture unit 0
+        let maskMode = 0;
+        if (o.mask && o.mask.source) {
+          const ms = `${slot}_mask`;
+          const mt = this.texture(ms);
+          if (mt.src !== o.mask.source || o.mask.dirty) {
+            this.upload(ms, o.mask.source);
+            mt.src = o.mask.source;
+          }
+          bind2d(1, ms);
+          maskMode = o.mask.mode === 'frame' ? 2 : 1;
+        }
         bind2d(0, slot);
         bind3d(2, o.lut);
         gl.uniform1i(Q.u.tex, 0);
         gl.uniform1i(Q.u.lut, 2);
+        gl.uniform1i(Q.u.maskTex, 1);
+        gl.uniform1i(Q.u.maskMode, maskMode);
+        const k = o.key;
+        gl.uniform1f(Q.u.keyOn, k ? 1 : 0);
+        gl.uniform3fv(Q.u.keyColor, k ? k.color : [0, 1, 0]);
+        gl.uniform1f(Q.u.keySim, k ? k.similarity : 0.3);
+        gl.uniform1f(Q.u.keyBlend, k ? k.blend : 0.1);
+        gl.uniform1i(Q.u.spill, k ? (k.spill === 'blue' ? 2 : k.spill ? 1 : 0) : 0);
+        gl.uniform1f(Q.u.keyFirst, k && k.first !== false ? 1 : 0);
         gl.uniform1f(Q.u.lutSize, (o.lut || this.identity).size);
         gl.uniform1f(Q.u.useLut, o.lut ? 1 : 0);
         gl.uniform4fv(Q.u.outer, o.outer);
         gl.uniform4fv(Q.u.inner, o.inner);
         gl.uniform4fv(Q.u.edge, o.edge || [0, 0, 0, 0]);
+        gl.activeTexture(gl.TEXTURE0);
         gl.uniform1f(Q.u.opacity, o.opacity ?? 1);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       });
       gl.disable(gl.BLEND);
     }
 
-    // ---- final: to screen with grain
+    // ---- final: privacy blur regions and grain, to the screen
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, W, H);
     const F = this.final;
     gl.useProgram(F.p);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.fbo.tex);
+    const regs = regions.slice(0, 8);
+    if (regs.length) {
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    } else {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    }
+    const rv = new Float32Array(32);
+    const pv = new Float32Array(32);
+    regs.forEach((r, i) => {
+      rv.set(r.rect, i * 4);
+      pv.set([r.style === 'pixelate' ? 1 : r.style === 'black' ? 2 : 0, r.amount || 0, r.ellipse ? 1 : 0, r.ny || 0], i * 4);
+    });
+    gl.uniform1i(F.u.nreg, regs.length);
+    gl.uniform4fv(F.u['reg[0]'] || F.u.reg, rv);
+    gl.uniform4fv(F.u['regp[0]'] || F.u.regp, pv);
     gl.uniform1i(F.u.src, 0);
     gl.uniform1f(F.u.grain, grain);
     gl.uniform1f(F.u.seed, seed);

@@ -2,8 +2,13 @@
 import { store, filmTiming, aDur, ovDur, srcDur, clipDur, frameSize, ASPECTS } from './store.js';
 import { bakeLut, isIdentity, lutToCube, lutKey, letterboxBar } from './looks.js';
 import { drawFrame, frameNeeded, drawTitle, drawTitleCard, drawCredits, titleChars, typeRate, watermarkRect } from './overlays.js';
-import { pipBox } from './preview.js';
+import { pipBox, pipBoxAt, colorFor } from './preview.js';
+import { resolveInput } from './colorin.js';
+import { presetStages, hasCamera, CAMERA_PROPS, cameraWindow } from './keys.js';
+import { placeRect, motionWindow, applyWindow } from './gl.js';
+import { drawMaskShape, fxImage, ovalMask } from './fxart.js';
 import { el, icon, fmtTime, toast } from './util.js';
+import { toSrt } from './captions.js';
 
 export const PRESETS = [
   { id: 'youtube', name: 'YouTube', sub: '1080p widescreen', aspect: '16:9', short: 1080, quality: 'high' },
@@ -23,6 +28,12 @@ const QUALITY = {
   slides: { preset: 'medium', crf: 20, ab: '192k', profile: 'main', maxrate: '12M', bufsize: '24M' },
   small: { preset: 'veryfast', crf: 26, ab: '128k', profile: 'main', maxrate: '3M', bufsize: '6M' },
 };
+const SHAPES = [
+  { aspect: '16:9', name: 'Widescreen 16:9', sub: 'YouTube, TV', file: 'Widescreen' },
+  { aspect: '9:16', name: 'Vertical 9:16', sub: 'Shorts, Reels, TikTok', file: 'Vertical' },
+  { aspect: '1:1', name: 'Square 1:1', sub: 'Feed posts', file: 'Square' },
+  { aspect: '4:5', name: 'Portrait 4:5', sub: 'Instagram feed', file: 'Portrait' },
+];
 const SIZES = [
   { id: 720, name: '720p', sub: 'HD' },
   { id: 1080, name: '1080p', sub: 'Full HD' },
@@ -48,8 +59,12 @@ function exportPath(m, clip) {
  * Build the render job. opts.light skips LUTs and title images (used for the
  * audio-only render behind automatic captions).
  */
-export async function buildJob({ W, H, quality = 'high', outPath, customLut, customLutPath, light = false }) {
+export async function buildJob({ W, H, quality = 'high', outPath, customLut, customLutPath, light = false, aspect = null }) {
   const p = store.project;
+  const other = aspect && aspect !== p.aspect;
+  const frameOf = (c) => (other ? c.frames?.[aspect] || c.frame : c.frame);
+  const captionsAsFile = p.captions?.mode === 'file';
+  const capLang = p.captions?.lang || '';
   const timing = filmTiming(p.film);
   if (!timing.items.length) throw new Error('Your Film track is empty. Add some clips first.');
   const missing = [];
@@ -84,7 +99,9 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
       missing.push(m?.name || 'a clip');
       continue;
     }
-    const common = { ...base, srcW: m.width, srcH: m.height, fit: c.fit || 'fill', frame: c.frame, motion: c.motion, lut: lutFor(c.color), hasAudio: !!m.hasAudio };
+    const color = colorFor(c, m, true);
+    const camera = hasCamera(c) ? Object.fromEntries(CAMERA_PROPS.filter((k) => c.keys[k]?.length).map((k) => [k, c.keys[k]])) : null;
+    const common = { ...base, srcW: m.width, srcH: m.height, fit: c.fit || 'fill', frame: frameOf(c), motion: c.motion, keys: camera, lut: lutFor(color), hdr: !!color?.input, hasAudio: !!m.hasAudio, fx: presetStages(c.voicePreset) };
     if (c.kind === 'video') clips.push({ ...common, kind: 'video', path: exportPath(m, c), in: c.in, srcDur: srcDur(c), speed: c.speed || 1, ramp: c.ramp || null });
     else clips.push({ ...common, kind: 'image', path: m.path, in: 0 });
   }
@@ -97,10 +114,31 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
       continue;
     }
     const d = ovDur(o);
-    const out = { kind: o.kind, path: m.path, in: o.in || 0, dur: d, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: o.frame, opacity: o.opacity ?? 1, lut: lutFor(o.color), fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 ? { volume: o.volume } : null };
+    const color = colorFor(o, m, true);
+    const out = { kind: o.kind, path: m.path, in: o.in || 0, dur: d, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 ? { volume: o.volume } : null };
+    const K = o.keys || {};
+    out.keys = {};
+    if (K.opacity?.length) out.keys.opacity = K.opacity;
+    if (o.key?.color) out.key = { color: o.key.color, similarity: o.key.similarity ?? 0.3, blend: o.key.blend ?? 0.1, spill: o.key.spill || null };
+    const oi = overlays.length;
     if (o.mode === 'pip') {
-      out.box = pipBox(o, m.width, m.height, W, H);
+      const b = pipBoxAt(o, m.width, m.height, W, H, 0);
+      out.box = { x: b.x, y: b.y, w: b.w0, h: b.h0 };
+      if (K.x?.length) out.keys.x = K.x;
+      if (K.y?.length) out.keys.y = K.y;
+      if (K.w?.length) out.keys.w = K.w;
+      if ((K.x?.length || K.y?.length || K.w?.length) && !K.x?.length) out.keys.x = [{ t: 0, v: o.pip?.x ?? 0.64 }];
+      if ((K.x?.length || K.y?.length || K.w?.length) && !K.y?.length) out.keys.y = [{ t: 0, v: o.pip?.y ?? 0.06 }];
       out.border = { w: Math.round((o.border?.w || 0) * Math.min(W, H)), color: o.border?.color || '#ffffff' };
+      if (o.mask && !light) {
+        const mw = 2 * Math.round(b.w0 / 2);
+        const mh = 2 * Math.round(b.h0 / 2);
+        files[`mask_${oi}.png`] = canvasPng(Math.max(2, mw), Math.max(2, mh), (g) => drawMaskShape(g, Math.max(2, mw), Math.max(2, mh), o.mask));
+        out.mask = `mask_${oi}.png`;
+      }
+    } else if (o.mask && !light) {
+      files[`mask_${oi}.png`] = canvasPng(W, H, (g) => drawMaskShape(g, W, H, o.mask));
+      out.mask = `mask_${oi}.png`;
     }
     overlays.push(out);
   }
@@ -120,11 +158,69 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
           if (m.cleaned?.[cleanLevel]) path = m.cleaned[cleanLevel];
           else allCleaned = false;
         }
-        return { path, start: c.start, in: c.in, dur: aDur(c), volume: (c.volume ?? 1) * trackVol, fadeIn: c.fadeIn || 0, fadeOut: c.fadeOut || 0, env: c.env || [] };
+        return { path, start: c.start, in: c.in, dur: aDur(c), volume: (c.volume ?? 1) * trackVol, fadeIn: c.fadeIn || 0, fadeOut: c.fadeOut || 0, env: c.env || [], fx: track === 'voice' ? presetStages(c.preset) : [] };
       })
       .filter(Boolean);
   const voice = audioList('voice', p.audio.voiceVolume ?? 1);
   const music = audioList('music', p.audio.musicVolume ?? 1);
+  const sfx = (p.sfx || []).length ? audioList('sfx', p.audio.sfxVolume ?? 1) : [];
+
+  // Privacy blur boxes, in pixels and timeline seconds.
+  const blurs = [];
+  (p.blur || []).forEach((bl, j) => {
+    if (!(bl.dur > 0) || bl.start >= timing.total) return;
+    let pts = (bl.pts || []).map((q) => ({ t: bl.start + q.t, x: q.x, y: q.y, s: 1 }));
+    if (other) {
+      // Blur boxes are placed on the project's picture: follow the same spot
+      // of the footage into the other shape.
+      if (!pts.length) pts = [{ t: bl.start, x: 0.5, y: 0.5, s: 1 }];
+      const P = frameSize(p.aspect, H);
+      const dense = [];
+      for (let t = bl.start; t <= bl.start + bl.dur + 1e-6; t += 0.25) dense.push(t);
+      const at = (t) => {
+        const k = pts.findIndex((q) => q.t > t);
+        if (k <= 0) return k === 0 ? pts[0] : pts[pts.length - 1];
+        const a = pts[k - 1];
+        const b = pts[k];
+        const u = (t - a.t) / Math.max(1e-4, b.t - a.t);
+        return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+      };
+      pts = dense.map((t) => {
+        const q = at(t);
+        const it = timing.items.find((x) => t >= x.start && t < x.end);
+        const c = it?.clip;
+        const m = c?.mediaId ? store.mediaById(c.mediaId) : null;
+        if (!m?.width || (c.kind !== 'video' && c.kind !== 'image')) return { t, x: q.x, y: q.y, s: 1 };
+        const fit = c.fit === 'blur' ? 'fit' : c.fit || 'fill';
+        const local = t - it.start;
+        const win = cameraWindow(c, local) || motionWindow(c.motion, Math.max(0, Math.min(1, local / it.dur)));
+        const rP = applyWindow(placeRect(m.width, m.height, P.W, P.H, fit, c.frame), win);
+        const rT = applyWindow(placeRect(m.width, m.height, W, H, fit, frameOf(c)), win);
+        const sx = (q.x - rP[0]) / rP[2];
+        const sy = (q.y - rP[1]) / rP[3];
+        return { t, x: rT[0] + sx * rT[2], y: rT[1] + sy * rT[3], s: rT[2] / rP[2], sy: rT[3] / rP[3] };
+      });
+    }
+    const scaleX = other ? Math.max(...pts.map((q) => q.s)) : 1;
+    const scaleY = other ? Math.max(...pts.map((q) => q.sy || q.s)) : 1;
+    const bw = Math.max(8, Math.round(Math.min(1, bl.w * scaleX) * W));
+    const bh = Math.max(8, Math.round(Math.min(1, bl.h * scaleY) * H));
+    const out = { start: bl.start, dur: bl.dur, w: bw, h: bh, style: bl.style || 'blur', strength: bl.strength ?? 0.5, pts: pts.map((q) => ({ t: q.t, x: q.x * W, y: q.y * H })) };
+    if (bl.shape === 'ellipse' && !light && out.style !== 'black') {
+      files[`blurmask_${j}.png`] = ovalMask(2 * Math.round(bw / 2), 2 * Math.round(bh / 2)).toDataURL('image/png');
+      out.mask = `blurmask_${j}.png`;
+    }
+    blurs.push(out);
+  });
+  const fxImages = {};
+  if (!light) {
+    for (const type of ['leak', 'burn']) {
+      if (p.film.some((c, i) => i > 0 && c.transition?.type === type)) {
+        files[`${type}.png`] = fxImage(type, W, H).toDataURL('image/png');
+        fxImages[type] = `${type}.png`;
+      }
+    }
+  }
   if (missing.length) throw new Error(`Some files are missing: ${[...new Set(missing)].join(', ')}. Use "Find file" in your media to relink them.`);
 
   let frame = null;
@@ -136,7 +232,8 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
       frame = 'frame.png';
     }
     p.titles
-      .filter((t) => t.start < timing.total && t.dur > 0)
+      .filter((t) => t.start < timing.total && t.dur > 0 && !(captionsAsFile && t.caption))
+      .map((t) => (t.caption && capLang && t.tr?.[capLang] != null ? { ...t, text: t.tr[capLang] } : t))
       .sort((a, b) => a.start - b.start)
       .forEach((t, i) => {
         const dur = Math.min(t.dur, timing.total - t.start);
@@ -172,10 +269,13 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     grain: light ? 0 : p.look.grain || 0,
     frame,
     overlays,
+    blurs,
+    fxImages,
     titles,
     watermark,
     voice,
     music,
+    sfx,
     audio: { duck: p.audio.duck !== false, duckAmount: p.audio.duckAmount ?? 0.6, clean: cleanLevel && !allCleaned ? cleanLevel : 'off', loudness: p.audio.loudness },
     fadeIn: p.fadeIn || 0,
     fadeOut: p.fadeOut || 0,
@@ -220,6 +320,7 @@ export class ExportDialog {
     this.short = Number(localStorage.getItem('snowcut.short') || 1080);
     this.quality = localStorage.getItem('snowcut.quality') || 'high';
     this.running = false;
+    this.extra = new Set(JSON.parse(localStorage.getItem('snowcut.extraShapes') || '[]'));
     window.snow.onExportProgress((d) => this.onProgress(d));
   }
 
@@ -337,6 +438,7 @@ export class ExportDialog {
               localStorage.setItem('snowcut.quality', id);
             })
           : null,
+        this.extraShapes(pr),
         el('div', { class: 'label' }, 'Frame rate'),
         this.choice(
           [
@@ -352,33 +454,78 @@ export class ExportDialog {
     );
   }
 
+  /** Extra versions in other shapes, made one after another (export queue). */
+  extraShapes(pr) {
+    const p = store.project;
+    const main = pr.aspect || p.aspect;
+    const opts = SHAPES.filter((x) => x.aspect !== main);
+    const wrap = el('div', { class: 'extra-shapes' });
+    for (const o of opts) {
+      const i = el('input', { type: 'checkbox' });
+      i.checked = this.extra.has(o.aspect);
+      i.onchange = () => {
+        if (i.checked) this.extra.add(o.aspect);
+        else this.extra.delete(o.aspect);
+        localStorage.setItem('snowcut.extraShapes', JSON.stringify([...this.extra]));
+      };
+      wrap.append(el('label', { class: 'check' }, i, el('span', {}, `${o.name} `, el('small', {}, o.sub))));
+    }
+    return el('div', {}, el('div', { class: 'label' }, 'Also make'), wrap, el('p', { class: 'hint' }, 'Each extra shape gets its own file, reframed on your subjects automatically. Your project is not changed.'));
+  }
+
   async start() {
     const { pr, W, H, quality } = this.settings();
     const suffix = pr.id === 'custom' || pr.id === 'youtube' ? '' : ` (${pr.name.split(' ')[0]})`;
     const outPath = await window.snow.pickExportPath(`${store.project.name}${suffix}`);
     if (!outPath) return;
+    const main = pr.aspect || store.project.aspect;
+    const queue = [{ name: pr.name, W, H, quality, aspect: null, outPath }];
+    for (const o of SHAPES) {
+      if (o.aspect === main || !this.extra.has(o.aspect)) continue;
+      const f = frameSize(o.aspect, 1080);
+      queue.push({ name: o.name, W: f.W, H: f.H, quality: 'high', aspect: o.aspect, outPath: outPath.replace(/\.mp4$/i, '') + ` (${o.file}).mp4` });
+    }
     this.running = true;
     this.outPath = outPath;
     this.bar = el('div');
     this.pct = el('span', {}, '0%');
     this.eta = el('span', {}, 'Getting ready...');
+    this.which = el('p', { class: 'hint', style: { marginTop: 0 } }, `${pr.name} · ${W} x ${H}. You can keep working while this runs.`);
     this.modal.replaceChildren(
       el('header', {}, el('h3', {}, 'Exporting...')),
-      el('div', { class: 'body' }, el('p', { class: 'hint', style: { marginTop: 0 } }, `${pr.name} · ${W} x ${H}. You can keep working while this runs.`), el('div', { class: 'progress' }, this.bar), el('div', { class: 'pstats' }, this.pct, this.eta)),
-      el('footer', {}, el('button', { class: 'btn', onclick: () => window.snow.cancelExport() }, 'Cancel export'), el('button', { class: 'btn', onclick: () => this.close() }, 'Hide'))
+      el('div', { class: 'body' }, this.which, el('div', { class: 'progress' }, this.bar), el('div', { class: 'pstats' }, this.pct, this.eta)),
+      el('footer', {}, el('button', { class: 'btn', onclick: () => ((this.cancelled = true), window.snow.cancelExport()) }, 'Cancel export'), el('button', { class: 'btn', onclick: () => this.close() }, 'Hide'))
     );
     let res;
+    const done = [];
+    this.cancelled = false;
+    const t0 = performance.now();
     try {
       await prepareAssets((s) => (this.eta.textContent = s));
       await document.fonts.ready;
-      this.eta.textContent = 'Preparing titles and looks...';
-      const built = await buildJob({ W, H, quality, outPath, customLut: this.preview.customLut, customLutPath: this.preview.customLutPath });
-      this.eta.textContent = 'Starting...';
-      res = await window.snow.startExport(built.job, built.files);
+      for (let k = 0; k < queue.length; k++) {
+        const q = queue[k];
+        if (queue.length > 1) this.which.textContent = `Version ${k + 1} of ${queue.length}: ${q.name} · ${q.W} x ${q.H}`;
+        this.eta.textContent = q.aspect ? 'Reframing for this shape...' : 'Preparing titles and looks...';
+        if (q.aspect) await this.actions.reframeFor?.(q.aspect);
+        const built = await buildJob({ W: q.W, H: q.H, quality: q.quality, outPath: q.outPath, aspect: q.aspect, customLut: this.preview.customLut, customLutPath: this.preview.customLutPath });
+        this.eta.textContent = 'Starting...';
+        res = await window.snow.startExport(built.job, built.files);
+        if (!res.ok) break;
+        done.push(res.path);
+        await this.writeCaptionFiles(res.path);
+        if (this.cancelled) break;
+      }
     } catch (e) {
       res = { ok: false, error: String(e.message || e).replace(/^Error invoking remote method '[\w-]+': (Error: )?/, '') };
     }
     this.running = false;
+    if (res?.ok) {
+      res.all = done;
+      res.seconds = (performance.now() - t0) / 1000;
+      res.path = done[0];
+      this.actions.onDone?.(done[0]);
+    }
     if (!this.host.contains(this.veil)) this.host.replaceChildren(this.veil);
     if (res.ok) this.renderDone(res);
     else if (res.cancelled) {
@@ -395,8 +542,19 @@ export class ExportDialog {
     this.actions.onProgress?.(progress);
   }
 
+  /** Caption .srt files next to the video when captions are a separate file. */
+  async writeCaptionFiles(videoPath) {
+    const p = store.project;
+    const mode = p.captions?.mode || 'burn';
+    const caps = p.titles.filter((t) => t.caption);
+    if (mode === 'burn' || !caps.length) return;
+    const src = p.captions?.source || 'en';
+    await window.snow.writeBeside(videoPath, `.${src}.srt`, toSrt(caps));
+    for (const lang of Object.keys(caps[0].tr || {})) await window.snow.writeBeside(videoPath, `.${lang}.srt`, toSrt(caps.map((t) => ({ ...t, text: t.tr?.[lang] ?? t.text }))));
+  }
+
   renderDone(res) {
-    const name = res.path.split(/[\\/]/).pop();
+    const name = (res.all && res.all.length > 1 ? `${res.all.length} videos: ` : '') + res.all.map((x) => x.split(/[\\/]/).pop()).join(', ');
     this.actions.onProgress?.(null);
     this.modal.replaceChildren(
       el('header', {}, el('h3', {}, 'Your film is ready'), el('button', { class: 'btn icon ghost', html: icon('x', 16), onclick: () => this.close() })),

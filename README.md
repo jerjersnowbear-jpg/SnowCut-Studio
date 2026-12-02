@@ -14,7 +14,7 @@ Every push to `main` also builds the installer; you can grab it from the **Actio
 
 **Editing**
 - Media library with thumbnails and waveforms. Drag files in from Explorer.
-- Five tracks: Titles, Overlay, Film (magnetic), Voice and Music.
+- Seven tracks: Titles, Privacy, Overlay, Film (magnetic), Voice, Music and Sound FX.
 - Drag to reorder, drag edges to trim, **S** to split, **M** for markers, **J K L** to shuttle.
 - Ctrl+click to select several clips, then move, copy, paste or delete them together.
 - Unlimited undo, autosave with crash recovery, `.snowcut` project files that find moved media automatically.
@@ -50,6 +50,34 @@ Every push to `main` also builds the installer; you can grab it from the **Actio
 - **Voiceover from text**: Piper neural voices (free, offline), Windows voices, or ElevenLabs with your API key.
 - Live level meters.
 
+**Smart editing (new in 3.0)**
+- **Edit by transcript**: SnowCut writes down every word in your clips (offline). Select words and press Delete to cut them from the video.
+- **Remove filler words** (um, uh) and **tighten pauses** with one click. Titles, captions, overlays and voice stay in sync.
+- **Split into shots**: finds every camera change in a long recording.
+- **Auto edit to music**: builds a cut-on-the-beat edit from all your clips and photos.
+- **Sync a separate mic** (lav, phone, recorder) to the camera by listening to both.
+
+**Motion, keying and privacy (new in 3.0)**
+- **Keyframes**: camera moves on any clip (zoom and pan), and animated position, size and opacity for overlays. Slide picture in picture in from off screen.
+- **Green screen** (green or blue, spill removal) and **masks** (oval, box, rounded, feathered, inverted).
+- **Privacy blur** for faces, name tapes, unit patches and license plates: blur, pixelate or black bar, drag it on the picture, and **track** it so it follows the subject. Face finding where Windows supports it.
+- **Scopes**: waveform, vectorscope and histogram.
+- **HDR and LOG**: HLG and PQ detected automatically; Apple Log, Sony S-Log3 and Panasonic V-Log converted to normal video before your look.
+- New transitions: zoom punch, whip pan, glitch, light leak and film burn.
+- **Freeze frame**, hold last frame and **reverse** (picture and sound).
+
+**Sound (new in 3.0)**
+- **Record voiceover** in the app with a countdown while the film plays, and punch in to redo one line.
+- **Sound effects library**: 16 original effects (whooshes, hits, risers, rumble, shutter, beep...) made by SnowCut, free to use.
+- **Voice presets**: Broadcast, Deep, Warm, Bright, Radio, Phone call, Megaphone.
+
+**Share (new in 3.0)**
+- **YouTube chapters** from your named markers, and a **thumbnail maker**.
+- **Publish to YouTube** with title, description, tags, privacy, captions and thumbnail (uses your own Google API client, see the Publish window). Facebook: copies your text and opens Facebook.
+- **Export several shapes at once** (for example 16:9 for YouTube and 9:16 for Shorts), each reframed automatically.
+- **Caption languages**: burn in or save as separate `.srt` files, translate with DeepL (your free key), or make English captions from speech in other languages offline.
+- **Brand kit**: logo, fonts (including your own .ttf/.otf), colors, intro and outro, applied to any project in one click.
+
 The speech engine and voices download once, the first time you use them (from GitHub and Hugging Face).
 
 ## Keyboard shortcuts
@@ -78,7 +106,8 @@ Requires Node.js 22.
 ```
 npm ci
 npm start        # run the app
-npm test         # render a test film through the export engine
+npm test         # export engine and service tests (FFmpeg)
+node scripts/make-sfx.js   # rebuild the sound effects library
 npm run dist     # build the Windows installer into dist/
 ```
 
@@ -90,14 +119,20 @@ npm run dist     # build the Windows installer into dist/
 
 ```
 main.js               Electron main process: windows, file dialogs, FFmpeg jobs
+services.js           Captions, voices, stabilize, voice cleanup, beats
+services2.js          Transcripts, pauses, shots, mic sync, reverse, YouTube, DeepL
 preload.js            Safe bridge between the UI and the main process
-shared/render-plan.js Project to FFmpeg command builder
+shared/render-plan.js Project to FFmpeg command builder (keyframes, keying, blur...)
 src/js/preview.js     Playback engine and audio mixing
 src/js/timeline.js    Timeline UI
 src/js/inspector.js   Look, Titles, Audio and Clip panels
 src/js/looks.js       Film looks and LUT handling
 src/js/overlays.js    Titles, vignette and letterbox drawing
-src/js/exporter.js    Export dialog
+src/js/exporter.js    Export dialog and export queue
+src/js/smart.js       Transcript cuts, pause removal, auto edit, mic sync
+src/js/tracker.js     Privacy blur tracking and face finding
+src/js/colorin.js     HDR and LOG input conversion
+src/js/v3ui.js        Sound effects, recorder, chapters, thumbnail, publish, brand kit
 test/                 Export engine test and UI automation tests
 ```
 

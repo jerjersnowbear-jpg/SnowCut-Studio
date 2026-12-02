@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, protocol, ipcMain, dialog, shell, Menu, net, safeStorage } = require('electron');
+const { app, BrowserWindow, protocol, ipcMain, dialog, shell, Menu, net, safeStorage, session, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -9,6 +9,7 @@ const { spawn } = require('child_process');
 const { Readable } = require('stream');
 const { buildPlan } = require('./shared/render-plan');
 const services = require('./services');
+const services2 = require('./services2');
 
 const FFMPEG = (() => {
   if (process.env.SNOWCUT_FFMPEG) return process.env.SNOWCUT_FFMPEG;
@@ -26,6 +27,8 @@ const SCHEME = 'snowcut';
 // If the graphics driver is blocklisted, fall back to software WebGL so the
 // look preview still works (slower, but correct).
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+// Face finding for privacy blur uses the browser's Shape Detection API.
+app.commandLine.appendSwitch('enable-experimental-web-platform-features');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -167,9 +170,14 @@ async function probe(file) {
   let hasVideo = false;
   let hasAudio = false;
   let rotation = 0;
+  let hdr = null;
+  let bits = 8;
   for (const line of lines) {
     if (/Stream #\d+:\d+.*: Video:/.test(line) && !/attached pic/.test(line)) {
       if (!hasVideo) {
+        if (/smpte2084/.test(line)) hdr = 'pq';
+        else if (/arib-std-b67/.test(line)) hdr = 'hlg';
+        if (/(10|12|16)le/.test(line)) bits = Number(/(10|12|16)le/.exec(line)[1]);
         const s = /, (\d{2,5})x(\d{2,5})/.exec(line);
         if (s) {
           width = +s[1];
@@ -188,7 +196,7 @@ async function probe(file) {
   if (kind === 'image') duration = 0;
   if (kind === 'video' && !hasVideo) throw new Error('No video stream found in this file.');
   if (kind === 'audio' && !hasAudio) throw new Error('No audio found in this file.');
-  return { kind, duration, width, height, fps, hasAudio, hasVideo };
+  return { kind, duration, width, height, fps, hasAudio, hasVideo, hdr: kind === 'video' ? hdr : null, bits };
 }
 
 async function thumbnail(file, kind, duration) {
@@ -212,11 +220,11 @@ async function waveform(file) {
 }
 
 const proxyJobs = new Map();
-async function makeProxy(file, sender) {
+async function makeProxy(file, sender, opts = {}) {
   const dir = path.join(app.getPath('userData'), 'proxies');
   await fsp.mkdir(dir, { recursive: true });
   const stat = await fsp.stat(file);
-  const key = crypto.createHash('sha1').update(file + stat.size + stat.mtimeMs).digest('hex').slice(0, 16);
+  const key = crypto.createHash('sha1').update(file + stat.size + stat.mtimeMs).digest('hex').slice(0, 16) + (opts.raw ? '-raw' : '');
   const out = path.join(dir, key + '.mp4');
   try {
     await fsp.access(out);
@@ -228,8 +236,11 @@ async function makeProxy(file, sender) {
     const tmp = out + '.part.mp4';
     const args = [
       '-hide_banner', '-y', '-i', file,
-      '-vf', 'scale=-2:min(720\\,ih),format=yuv420p',
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-g', '24',
+      // Raw proxies keep HDR and LOG signals untouched (tagged as normal
+      // video) so the preview can apply the same conversion as the export.
+      '-vf', opts.raw ? 'scale=-2:min(720\\,ih):flags=bicubic,format=gbrp16le,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p' : 'scale=-2:min(720\\,ih),format=yuv420p',
+      ...(opts.raw ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv'] : []),
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', opts.raw ? '18' : '23', '-g', '24',
       '-c:a', 'aac', '-b:a', '160k', '-ac', '2',
       '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', tmp,
     ];
@@ -420,6 +431,10 @@ if (!gotLock) {
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     services.init({ app, net, safeStorage, FFMPEG, ASSETS });
+    services2.init({ app, net, safeStorage, FFMPEG, ASSETS, fetch: (...a) => net.fetch(...a), openExternal: (u) => shell.openExternal(u) });
+    // Microphone for recording voiceovers (asked only when you press Record).
+    session.defaultSession.setPermissionRequestHandler((_wc, perm, cb, details) => cb(perm === 'media' && !(details?.mediaTypes || []).includes('video')));
+    session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media');
     protocol.handle(SCHEME, handleProtocol);
     pendingOpen = fileArg(process.argv);
     createWindow();
@@ -445,7 +460,7 @@ ipcMain.handle('kind-of', (_e, p) => kindOf(p));
 ipcMain.handle('probe', (_e, p) => probe(p));
 ipcMain.handle('thumbnail', (_e, p, kind, duration) => thumbnail(p, kind, duration).catch(() => null));
 ipcMain.handle('waveform', (_e, p) => waveform(p).catch(() => null));
-ipcMain.handle('make-proxy', (e, p) => makeProxy(p, e.sender));
+ipcMain.handle('make-proxy', (e, p, opts) => makeProxy(p, e.sender, opts || {}));
 ipcMain.handle('file-exists', async (_e, p) => {
   try {
     await fsp.access(p);
@@ -580,5 +595,64 @@ ipcMain.handle('save-text', async (_e, defaultName, text, ext) => {
 });
 ipcMain.handle('write-project', async (_e, p, json) => {
   await fsp.writeFile(p, json, 'utf8');
+  return p;
+});
+
+// ---------------------------------------------------------------- v3 services
+ipcMain.handle('transcribe-media', (e, p, opts) => services2.transcribeMedia(p, opts || {}, taskProgress(e, `transcript:${p}`)));
+ipcMain.handle('detect-silence', (_e, p, opts) => services2.detectSilence(p, opts || {}));
+ipcMain.handle('detect-scenes', (e, p, opts) => services2.detectScenes(p, opts || {}, taskProgress(e, `scenes:${p}`)));
+ipcMain.handle('sync-audio', (e, ref, other, opts) => services2.syncAudio(ref, other, opts || {}, taskProgress(e, 'sync')));
+ipcMain.handle('freeze-frame', (_e, p, t) => services2.freezeFrame(p, t));
+ipcMain.handle('reverse-clip', (e, p, a, d, hasAudio) => services2.reverseClip(p, a, d, hasAudio, taskProgress(e, `reverse:${p}`)));
+ipcMain.handle('save-recording', (_e, bytes, name) => services2.saveRecording(bytes, name));
+ipcMain.handle('list-sfx', () => services2.listSfx());
+ipcMain.handle('brand-kit', () => services2.getBrandKit());
+ipcMain.handle('save-brand-kit', (_e, kit) => services2.saveBrandKit(kit));
+ipcMain.handle('pick-font', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose a font file', properties: ['openFile'], filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'woff', 'woff2'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return services2.importFont(r.filePaths[0]);
+});
+ipcMain.handle('pick-file', async (_e, title, exts) => {
+  const r = await dialog.showOpenDialog(win, { title, properties: ['openFile'], filters: [{ name: 'Files', extensions: exts }] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle('translate', (_e, texts, target, source) => services2.deeplTranslate(texts, target, source));
+ipcMain.handle('yt-status', () => services2.ytStatus());
+ipcMain.handle('yt-connect', (_e, opts) => services2.ytConnect(opts || {}));
+ipcMain.handle('yt-disconnect', () => services2.ytDisconnect());
+ipcMain.handle('yt-upload', (e, opts) => services2.ytUpload(opts, taskProgress(e, 'upload')));
+ipcMain.handle('copy-text', (_e, text) => {
+  clipboard.writeText(String(text));
+  return true;
+});
+ipcMain.handle('save-image', async (_e, defaultName, dataUrl) => {
+  const ext = /^data:image\/png/.test(dataUrl) ? 'png' : 'jpg';
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('videos'), `${defaultName}.${ext}`), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+  if (r.canceled || !r.filePath) return null;
+  await fsp.writeFile(r.filePath, Buffer.from(dataUrl.split(',')[1], 'base64'));
+  return r.filePath;
+});
+ipcMain.handle('temp-image', async (_e, name, dataUrl) => {
+  const dir = path.join(app.getPath('userData'), 'thumbnails');
+  await fsp.mkdir(dir, { recursive: true });
+  const ext = /^data:image\/png/.test(dataUrl) ? 'png' : 'jpg';
+  const p = path.join(dir, `${name.replace(/[^\w.-]+/g, '_')}.${ext}`);
+  await fsp.writeFile(p, Buffer.from(dataUrl.split(',')[1], 'base64'));
+  return p;
+});
+ipcMain.handle('temp-text', async (_e, name, text) => {
+  const dir = path.join(app.getPath('userData'), 'temp');
+  await fsp.mkdir(dir, { recursive: true });
+  const p = path.join(dir, String(name).replace(/[^\w.-]+/g, '_'));
+  await fsp.writeFile(p, text, 'utf8');
+  return p;
+});
+// Caption files written next to an exported video (only .srt beside a file we exported).
+ipcMain.handle('write-beside', async (_e, videoPath, suffix, text) => {
+  if (!/^[\w.-]+\.srt$/.test(suffix)) throw new Error('Not allowed');
+  const p = videoPath.replace(/\.[^.\\/]+$/, '') + suffix;
+  await fsp.writeFile(p, text, 'utf8');
   return p;
 });

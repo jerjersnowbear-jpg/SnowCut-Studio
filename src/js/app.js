@@ -1,4 +1,4 @@
-import { store, newProject, filmTiming, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip } from './store.js';
+import { store, newProject, filmTiming, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip, makeFilmClip, clipDur, srcDur } from './store.js';
 import { Preview } from './preview.js';
 import { Timeline } from './timeline.js';
 import { Library } from './library.js';
@@ -9,6 +9,11 @@ import { autoReframe } from './reframe.js';
 import { matchColor } from './looks.js';
 import { toSrt } from './captions.js';
 import { $, el, icon, fmtTime, toast, uid, isTyping, debounce, clamp } from './util.js';
+import { shiftKeys } from './keys.js';
+import { syncMic } from './smart.js';
+import { Scopes } from './scopes.js';
+import { StageEditor } from './stageedit.js';
+import { soundLibrary, recordVoiceover, chaptersDialog, thumbnailMaker, publishDialog, brandKitDialog, applyBrandKit, loadBrandFonts, lastExport } from './v3ui.js';
 
 // Fonts must be ready before any title is drawn.
 await Promise.all(
@@ -117,7 +122,7 @@ function split() {
     store.select({ track, id });
     toast('Split');
   };
-  if (sel && ['voice', 'music'].includes(sel.track)) {
+  if (sel && ['voice', 'music', 'sfx'].includes(sel.track)) {
     const c = store.findItem(sel.track, sel.id);
     if (c && t > c.start + 0.1 && t < c.start + aDur(c) - 0.1) {
       const nid = uid('a');
@@ -134,22 +139,28 @@ function split() {
       return done(sel.track, nid);
     }
   }
-  if (sel && (sel.track === 'titles' || sel.track === 'overlay')) {
+  if (sel && (sel.track === 'titles' || sel.track === 'overlay' || sel.track === 'blur')) {
     const c = store.findItem(sel.track, sel.id);
-    const d = sel.track === 'titles' ? c?.dur : c && ovDur(c);
+    const d = sel.track === 'overlay' ? c && ovDur(c) : c?.dur;
     if (c && t > c.start + 0.1 && t < c.start + d - 0.1) {
-      const nid = uid(sel.track === 'titles' ? 't' : 'o');
+      const nid = uid(sel.track === 'titles' ? 't' : sel.track === 'blur' ? 'b' : 'o');
       store.update((pr) => {
         const a = pr[sel.track].find((x) => x.id === c.id);
         const local = t - a.start;
         const b = { ...JSON.parse(JSON.stringify(a)), id: nid, start: t };
-        if (sel.track === 'titles' || a.kind === 'image') {
+        if (sel.track === 'titles' || sel.track === 'blur' || a.kind === 'image') {
           b.dur = a.dur - local;
           a.dur = local;
         } else {
           b.in = a.in + local;
           a.out = a.in + local;
         }
+        if (sel.track === 'blur' && a.pts) {
+          const at = blurPosAtLocal(a, local);
+          b.pts = [{ t: 0, ...at }, ...a.pts.filter((q) => q.t > local).map((q) => ({ ...q, t: q.t - local }))];
+          a.pts = [...a.pts.filter((q) => q.t < local), { t: local, ...at }];
+        }
+        if (sel.track === 'overlay') shiftKeys(b, local);
         pr[sel.track].push(b);
       });
       return done(sel.track, nid);
@@ -176,6 +187,7 @@ function split() {
       b.dur = a.dur - local;
       a.dur = local;
     }
+    shiftKeys(b, local);
     pr.film.splice(pr.film.indexOf(a) + 1, 0, b);
   });
   done('film', nid);
@@ -213,7 +225,7 @@ function duplicate() {
     const list = p[sel.track];
     if (sel.track === 'film') list.splice(list.indexOf(list.find((x) => x.id === c.id)) + 1, 0, copy);
     else {
-      copy.start = c.start + (sel.track === 'titles' ? c.dur : sel.track === 'overlay' ? ovDur(c) : aDur(c));
+      copy.start = c.start + (sel.track === 'titles' || sel.track === 'blur' ? c.dur : sel.track === 'overlay' ? ovDur(c) : aDur(c));
       list.push(copy);
     }
   });
@@ -451,6 +463,183 @@ async function addVoiceFile(file) {
   cleanVoices();
 }
 
+// ------------------------------------------------------------------ v3 clip actions
+function blurPosAtLocal(b, t) {
+  const pts = b.pts || [];
+  if (!pts.length) return { x: 0.5, y: 0.5 };
+  if (t <= pts[0].t) return { x: pts[0].x, y: pts[0].y };
+  for (let i = 0; i < pts.length - 1; i++) {
+    if (t < pts[i + 1].t) {
+      const u = (t - pts[i].t) / Math.max(1e-4, pts[i + 1].t - pts[i].t);
+      return { x: pts[i].x + (pts[i + 1].x - pts[i].x) * u, y: pts[i].y + (pts[i + 1].y - pts[i].y) * u };
+    }
+  }
+  const l = pts[pts.length - 1];
+  return { x: l.x, y: l.y };
+}
+
+const rawJobs = new Map();
+/** Preview copy that keeps the HDR/LOG signal untouched (see colorin.js). */
+async function ensureRawProxy(m) {
+  if (!m || m.rawProxy || rawJobs.has(m.id)) return rawJobs.get(m.id);
+  const say = (t) => document.querySelectorAll(`[data-task="rawproxy:${CSS.escape(m.path)}"]`).forEach((n) => (n.textContent = t));
+  say('Preparing an accurate preview copy...');
+  const job = window.snow
+    .makeProxy(m.path, { raw: true })
+    .then((p) => {
+      m.rawProxy = p;
+      say('');
+      preview.releaseAll();
+      store.emit({ kind: 'media' });
+    })
+    .catch((e) => toast(`${m.name}: ${cleanErr(e)}`, 'error'))
+    .finally(() => rawJobs.delete(m.id));
+  rawJobs.set(m.id, job);
+  return job;
+}
+
+/** Inserts a still of the clip (from a grabbed frame) after the clip or at the playhead. */
+async function insertStill(clipId, atLocal, dur = 2, splitFirst = true) {
+  const it = filmTiming(store.project.film).items.find((x) => x.clip.id === clipId);
+  if (!it || it.clip.kind !== 'video') throw new Error('Pick a video clip.');
+  const c = it.clip;
+  const m = store.mediaById(c.mediaId);
+  const local = clamp(atLocal, 0, it.dur - 0.02);
+  const srcT = c.in + local * (c.speed || 1);
+  const png = await window.snow.freezeFrame(c.stabilize && m.stab ? m.stab : m.path, Math.min(srcT, (m.duration || srcT) - 0.04));
+  const [still] = await library.importPaths([png]);
+  if (!still) throw new Error('Could not grab that frame.');
+  const sc = makeFilmClip(still);
+  sc.dur = dur;
+  sc.motion = { type: 'none', amount: 0.15 };
+  sc.fit = c.fit;
+  sc.frame = { ...(c.frame || {}) };
+  sc.color = { ...(c.color || {}) };
+  sc.freeze = true;
+  store.update((p) => {
+    const i = p.film.findIndex((x) => x.id === clipId);
+    const a = p.film[i];
+    if (splitFirst && local > 0.05 && local < it.dur - 0.05) {
+      const b = JSON.parse(JSON.stringify(a));
+      b.id = uid('c');
+      b.transition = { type: 'none', dur: a.transition?.dur || 1 };
+      b.in = a.in + local * (a.speed || 1);
+      a.out = b.in;
+      shiftKeys(b, local);
+      p.film.splice(i + 1, 0, sc, b);
+    } else p.film.splice(i + 1, 0, sc);
+  });
+  store.select({ track: 'film', id: sc.id });
+  return sc;
+}
+async function freezeFrameAction(clipId) {
+  const it = filmTiming(store.project.film).items.find((x) => x.clip.id === clipId);
+  if (!it) return;
+  const inside = preview.time >= it.start && preview.time < it.end;
+  await insertStill(clipId, inside ? preview.time - it.start : it.dur / 2);
+  toast('Freeze frame added (2 seconds). Drag its edge to change how long it holds.', 'ok', 5000);
+}
+async function holdLastFrame(clipId) {
+  const it = filmTiming(store.project.film).items.find((x) => x.clip.id === clipId);
+  if (!it) return;
+  await insertStill(clipId, it.dur - 0.04, 2, false);
+  toast('Held the last frame for 2 seconds', 'ok');
+}
+async function reverseClipAction(clipId) {
+  const c = store.findItem('film', clipId);
+  const m = c && store.mediaById(c.mediaId);
+  if (!m || c.kind !== 'video') return;
+  if (m.reversedFrom) {
+    // back to the original direction
+    const orig = store.media.find((x) => x.path === m.reversedFrom);
+    if (!orig) throw new Error('The original file is not in this project anymore.');
+    const len = c.out - c.in;
+    const start = (m.reversedIn ?? 0) + (m.duration - c.out);
+    store.update((p) => {
+      const x = p.film.find((y) => y.id === clipId);
+      x.mediaId = orig.id;
+      x.in = Math.max(0, start);
+      x.out = x.in + len;
+    });
+    return toast('Playing forward again', 'ok');
+  }
+  toast('Reversing... (picture and sound)');
+  const out = await window.snow.reverseClip(m.path, c.in, c.out - c.in, !!m.hasAudio);
+  const [r] = await library.importPaths([out]);
+  if (!r) throw new Error('Could not reverse this clip.');
+  r.name = `${m.name} (reversed)`;
+  r.reversedFrom = m.path;
+  r.reversedIn = c.in;
+  store.update((p) => {
+    const x = p.film.find((y) => y.id === clipId);
+    x.mediaId = r.id;
+    x.in = 0;
+    x.out = Math.min(r.duration || c.out - c.in, c.out - c.in);
+  });
+  toast('Reversed', 'ok');
+}
+async function syncMicDialog(clipId) {
+  const candidates = store.media.filter((m) => (m.kind === 'audio' || (m.kind === 'video' && m.hasAudio)) && m.status === 'ready' && !m.sfx && m.id !== store.findItem('film', clipId)?.mediaId);
+  let pick = null;
+  const r = await modal({
+    title: 'Sync a separate mic',
+    width: 460,
+    body: () => {
+      const sel = el('select', { class: 'field' }, el('option', { value: '' }, candidates.length ? 'Choose the recording...' : 'Import the mic recording first'), ...candidates.map((m) => el('option', { value: m.id }, m.name)));
+      sel.onchange = () => (pick = sel.value);
+      const mute = el('input', { type: 'checkbox' });
+      mute.checked = true;
+      mute.onchange = () => (syncMicDialog.mute = mute.checked);
+      syncMicDialog.mute = true;
+      return el(
+        'div',
+        {},
+        el('p', { class: 'hint', style: { marginTop: 0 } }, 'SnowCut listens to the camera sound and the separate recording (lav mic, phone, recorder), finds where they match, and places the recording on the Voice track in sync.'),
+        sel,
+        el('div', { class: 'btn-row', style: { margin: '8px 0' } }, el('button', { class: 'btn small', onclick: () => library.pick() }, 'Import a recording...')),
+        el('label', { class: 'check' }, mute, el('span', {}, 'Mute the camera sound after syncing'))
+      );
+    },
+    buttons: [
+      { label: 'Cancel', value: null },
+      { label: 'Sync', value: 'go', primary: true },
+    ],
+  });
+  if (r !== 'go' || !pick) return;
+  const res = await syncMic(clipId, store.mediaById(pick), { mute: syncMicDialog.mute !== false });
+  store.select({ track: 'voice', id: res.clip.id });
+  toast(res.confidence < 0.25 ? 'Synced, but the match was weak. Play it back to check, and nudge the voice clip if needed.' : `Synced (offset ${res.offset.toFixed(3)}s)`, res.confidence < 0.25 ? 'error' : 'ok', 6000);
+}
+/** Average color of the overlay picture's border (where a green screen usually is). */
+async function sampleOverlayColor(id) {
+  const rec = preview.els.get(id);
+  const src = rec?.media || rec?.img;
+  if (!src) throw new Error('Move the playhead over this overlay first.');
+  const w = src.videoWidth || src.naturalWidth;
+  const h = src.videoHeight || src.naturalHeight;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 36;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(src, 0, 0, w, h, 0, 0, 64, 36);
+  const d = g.getImageData(0, 0, 64, 36).data;
+  let r = 0;
+  let gg = 0;
+  let b = 0;
+  let n = 0;
+  for (let y = 0; y < 36; y++)
+    for (let x = 0; x < 64; x++) {
+      if (x > 4 && x < 59 && y > 3 && y < 32) continue;
+      const i = (y * 64 + x) * 4;
+      r += d[i];
+      gg += d[i + 1];
+      b += d[i + 2];
+      n++;
+    }
+  const hex = (v) => Math.round(v / n).toString(16).padStart(2, '0');
+  return `#${hex(r)}${hex(gg)}${hex(b)}`;
+}
+
 // ------------------------------------------------------------------ file ops
 async function save(saveAs = false) {
   const path = await window.snow.saveProject(store.serialize(), store.filePath, saveAs);
@@ -551,7 +740,7 @@ async function templateDialog() {
 
 async function collectProject() {
   const files = new Set();
-  const used = new Set([...store.project.film, ...store.project.overlay, ...store.project.voice, ...store.project.music].map((c) => c.mediaId));
+  const used = new Set([...store.project.film, ...store.project.overlay, ...store.project.voice, ...store.project.music, ...store.project.sfx].map((c) => c.mediaId));
   if (store.project.watermark.mediaId) used.add(store.project.watermark.mediaId);
   for (const m of store.media) if (used.has(m.id) && !m.offline) files.add(m.path);
   if (store.project.look.lutPath) files.add(store.project.look.lutPath);
@@ -663,6 +852,20 @@ const actions = {
   addVoiceFile,
   renameMarker,
   setAspect,
+  ensureRawProxy,
+  freezeFrame: freezeFrameAction,
+  holdLastFrame,
+  reverseClip: reverseClipAction,
+  syncMicDialog,
+  sampleOverlayColor,
+  beatTimes: () => timeline.beatTimes().sort((a, b) => a - b),
+  fitTimeline: () => timeline.fit(),
+  soundLibrary: () => soundLibrary({ modal, library, preview }),
+  recordVoiceover: () => recordVoiceover({ modal, library, preview, cleanVoices }),
+  chapters: () => chaptersDialog({ modal }),
+  thumbnail: () => thumbnailMaker({ modal, preview, logoImg: preview.logo?.img }),
+  publish: () => publishDialog({ modal, preview, logoImg: preview.logo?.img }),
+  brandKit: () => brandKitDialog({ modal, library, applyKit: (kit) => applyBrandKit(kit, { library }) }),
   markerMenu: (x, y, id) =>
     menu(x, y, [
       { label: 'Rename marker', icon: 'text', run: () => renameMarker(id) },
@@ -709,7 +912,25 @@ const actions = {
 library = new Library($('#library'), actions);
 timeline = new Timeline($('#timeline'), preview, actions);
 inspector = new Inspector($('#inspector'), preview, actions);
-const exporter = new ExportDialog($('#modalHost'), preview, { setAspect });
+const exporter = new ExportDialog($('#modalHost'), preview, {
+  setAspect,
+  reframeFor: async (aspect) => {
+    // auto reframe for another shape without touching the project's own framing
+    for (const c of [...store.project.film, ...store.project.overlay]) {
+      if (!c.mediaId || c.frames?.[aspect]) continue;
+      const m = store.mediaById(c.mediaId);
+      if (!m?.width) continue;
+      try {
+        const pos = await autoReframe(m, c, aspect);
+        c.frames = { ...(c.frames || {}), [aspect]: { ...(c.frame || { zoom: 1 }), x: pos.x, y: pos.y } };
+      } catch {}
+    }
+  },
+  onDone: (path) => (lastExport.path = path),
+});
+const scopes = new Scopes($('#stageHost'), preview);
+new StageEditor($('#stage'), preview);
+loadBrandFonts().catch(() => {});
 
 // ------------------------------------------------------------------ top bar
 const tb = (iconName, label, title, onclick) => el('button', { class: `btn ${label ? '' : 'icon '}ghost`, title, html: `${icon(iconName, 17)}${label ? `<span>${label}</span>` : ''}`, onclick });
@@ -725,6 +946,12 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
     { label: 'Collect project into one folder...', icon: 'folder', run: collectProject },
     '-',
     { label: 'Save captions as .srt...', icon: 'text', run: exportSrt },
+    '-',
+    { label: 'Brand kit...', icon: 'brand', run: actions.brandKit },
+    { label: 'Thumbnail maker...', icon: 'photo', run: actions.thumbnail },
+    { label: 'YouTube chapters...', icon: 'flag', run: actions.chapters },
+    { label: 'Publish to YouTube or Facebook...', icon: 'upload', run: actions.publish },
+    '-',
     { label: 'Help and shortcuts', icon: 'help', key: '?', run: showHelp },
   ]);
 });
@@ -745,6 +972,7 @@ const undoBtn = tb('undo', '', 'Undo (Ctrl+Z)', () => store.undo());
 const redoBtn = tb('redo', '', 'Redo (Ctrl+Y)', () => store.redo());
 $('#editButtons').append(undoBtn, redoBtn, tb('help', '', 'Help and shortcuts', showHelp));
 $('#exportBtn').innerHTML = `${icon('export', 17)}<span>Export</span>`;
+$('#exportBtn').before(el('button', { class: 'btn ghost', id: 'publishBtn', title: 'Upload to YouTube, chapters, thumbnail', html: `${icon('upload', 17)}<span>Publish</span>`, onclick: () => actions.publish() }));
 $('#exportBtn').onclick = () => exporter.open();
 const nameInput = $('#projectName');
 nameInput.value = store.project.name;
@@ -763,7 +991,9 @@ $('#transportButtons').append(
 const meter = el('canvas', { class: 'meter', width: 120, height: 22, title: 'Audio levels (left and right). Red means too loud.' });
 const rateBadge = el('span', { class: 'rate' });
 const fullBtn = el('button', { class: 'btn small ghost', title: 'Full screen preview (F)', html: `${icon('fit', 15)} Full screen`, onclick: () => toggleFull() });
-$('#transportRight').append(rateBadge, meter, fullBtn);
+const scopeBtn = el('button', { class: 'btn small ghost', title: 'Video scopes: waveform, vectorscope, histogram', html: `${icon('scope', 15)} Scopes` });
+scopeBtn.onclick = () => scopeBtn.classList.toggle('on', scopes.toggle());
+$('#transportRight').append(rateBadge, meter, scopeBtn, fullBtn);
 function drawMeter() {
   const g = meter.getContext('2d');
   const W = meter.width;
@@ -830,6 +1060,9 @@ $('#tlToolbar').append(
   el('button', { class: 'btn small ghost', title: 'Add titles and captions', html: `${icon('text', 15)} Title`, onclick: () => inspector.show('titles') }),
   el('button', { class: 'btn small ghost', title: 'Add music', html: `${icon('music', 15)} Music`, onclick: () => actions.pickInto('music') }),
   el('button', { class: 'btn small ghost', title: 'Add a voice recording or make one from text', html: `${icon('mic', 15)} Voice`, onclick: () => inspector.show('audio') }),
+  el('button', { class: 'btn small ghost', title: 'Record a voiceover while the film plays', html: `${icon('record', 13)} Record`, onclick: () => actions.recordVoiceover() }),
+  el('button', { class: 'btn small ghost', title: 'Sound effects library', html: `${icon('bolt', 15)} Sound FX`, onclick: () => actions.soundLibrary() }),
+  el('button', { class: 'btn small ghost', title: 'Smart tools: edit by transcript, remove pauses, auto edit, privacy blur', html: `${icon('wand', 15)} Smart`, onclick: () => inspector.show('smart') }),
   snapBtn,
   el('div', { class: 'sp' }),
   el(
@@ -1099,4 +1332,4 @@ if (pending) {
     setTimeout(showHelp, 400);
   }
 }
-window.__snowcut = { store, preview, timeline, library, inspector, exporter, loadSerialized, setAspect, templateDialog, cutToBeat, reframeClip, matchColor: matchColorAction, copySelection, paste, addMarker, startFresh, TEMPLATES };
+window.__snowcut = { store, preview, timeline, library, inspector, exporter, scopes, actions, loadSerialized, setAspect, templateDialog, cutToBeat, reframeClip, matchColor: matchColorAction, copySelection, paste, addMarker, startFresh, split, TEMPLATES };

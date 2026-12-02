@@ -2,6 +2,7 @@
 // 3D LUT. The same LUT drives the live preview (WebGL) and the export (FFmpeg
 // lut3d), so what you see is what you get.
 
+import { inputTransform } from './colorin.js';
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 
@@ -158,7 +159,7 @@ const hasColor = (c) => !!c && !!(c.exposure || c.contrast || c.saturation || c.
 
 export function isIdentity(look, customLut, clipColor) {
   const presetOn = look.preset !== 'none' && !(look.preset === 'custom' && !customLut) && look.intensity > 0;
-  return !presetOn && !hasColor(look) && !hasColor(clipColor);
+  return !presetOn && !hasColor(look) && !hasColor(clipColor) && !clipColor?.input;
 }
 
 /** Basic correction (exposure, warmth/tint, contrast, saturation) as a function. */
@@ -182,6 +183,7 @@ function correction(adj) {
 
 /** Full color function: clip correction, then project fine-tune, then creative look. */
 export function lookFunction(look, customLut, clipColor) {
+  const inFn = inputTransform(clipColor?.input);
   const clipFn = correction(clipColor);
   const globalFn = correction(look);
   let creative = null;
@@ -193,6 +195,7 @@ export function lookFunction(look, customLut, clipColor) {
   const amt = look.intensity ?? 1;
   return (c) => {
     let o = c;
+    if (inFn) o = clampC(inFn(o));
     if (clipFn) o = clipFn(o);
     if (globalFn) o = globalFn(o);
     if (creative && amt > 0) {
@@ -206,7 +209,7 @@ export function lookFunction(look, customLut, clipColor) {
 /** Cache key for a baked LUT. */
 export function lutKey(look, customLutPath, clipColor) {
   const c = clipColor || {};
-  return JSON.stringify([look.preset, look.intensity, look.exposure, look.contrast, look.saturation, look.warmth, look.tint, customLutPath || null, c.exposure || 0, c.contrast || 0, c.saturation || 0, c.warmth || 0, c.tint || 0]);
+  return JSON.stringify([look.preset, look.intensity, look.exposure, look.contrast, look.saturation, look.warmth, look.tint, customLutPath || null, c.exposure || 0, c.contrast || 0, c.saturation || 0, c.warmth || 0, c.tint || 0, c.input || null]);
 }
 
 /**

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * SnowCut Studio render planner (v2).
+ * SnowCut Studio render planner (v3).
  *
  * Turns a fully resolved render job (built by the editor) into an FFmpeg
  * argument list plus a filter graph script. Pure function: no I/O, so it can
@@ -18,7 +18,14 @@ const XFADE = {
   wipe: 'wipeleft',
   slide: 'slideleft',
   circle: 'circleopen',
+  zoom: 'zoomin',
+  glitch: 'pixelize',
+  whip: 'slideleft',
+  leak: 'fade',
+  burn: 'fade',
 };
+// Transitions that add an extra effect on top of the xfade.
+const FX_TRANSITIONS = new Set(['whip', 'glitch', 'leak', 'burn']);
 
 // Voice cleanup chains. "voice.rnnn" is the RNNoise speech model, copied
 // into the working folder before FFmpeg starts.
@@ -94,10 +101,54 @@ function envelopeExpr(env) {
 }
 
 /**
+ * Keyframe curve as an FFmpeg expression of variable v. Smooth curves use
+ * smoothstep easing between keys (same as keyAt in the editor), linear
+ * curves are used for tracking data. Built as a balanced tree of if()s so
+ * long point lists stay shallow.
+ */
+function keyExpr(pts, v = 't', { smooth = true, scale = 1, add = 0 } = {}) {
+  const P = (pts || []).filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v)).sort((a, b) => a.t - b.t);
+  const val = (x) => n(x * scale + add);
+  if (P.length === 0) return null;
+  if (P.length === 1) return val(P[0].v);
+  const seg = (i) => {
+    const a = P[i];
+    const b = P[i + 1];
+    const span = Math.max(1e-4, b.t - a.t);
+    const u = `clip((${v}-${n(a.t)})/${n(span)},0,1)`;
+    const e = smooth ? `${u}*${u}*(3-2*${u})` : u;
+    return `${val(a.v)}+(${n((b.v - a.v) * scale)})*${e}`;
+  };
+  const node = (lo, hi) => {
+    if (hi - lo === 1) return seg(lo);
+    const mid = (lo + hi) >> 1;
+    return `if(lt(${v},${n(P[mid].t)}),${node(lo, mid)},${node(mid, hi)})`;
+  };
+  return node(0, P.length - 1);
+}
+const hasKeys = (keys, prop) => !!(keys && Array.isArray(keys[prop]) && keys[prop].length);
+
+/** Voice preset stages to an FFmpeg audio chain. */
+function fxChain(stages) {
+  const out = [];
+  for (const s of stages || []) {
+    if (s.type === 'highpass') out.push(`highpass=f=${n(s.f)}:t=q:w=0.7071`);
+    else if (s.type === 'lowpass') out.push(`lowpass=f=${n(s.f)}:t=q:w=0.7071`);
+    else if (s.type === 'peaking') out.push(`equalizer=f=${n(s.f)}:t=q:w=${n(s.q || 1)}:g=${n(s.g)}`);
+    else if (s.type === 'lowshelf') out.push(`lowshelf=f=${n(s.f)}:t=s:w=1:g=${n(s.g)}`);
+    else if (s.type === 'highshelf') out.push(`highshelf=f=${n(s.f)}:t=s:w=1:g=${n(s.g)}`);
+    else if (s.type === 'comp')
+      out.push(`acompressor=threshold=${n(s.threshold)}dB:ratio=${n(s.ratio)}:attack=${n(s.attack * 1000, 2)}:release=${n(s.release * 1000, 2)}:knee=2.8:makeup=${n(Math.max(1, Math.min(64, Math.pow(10, (s.makeup || 0) / 20))), 3)}`);
+    else if (s.type === 'gain') out.push(`volume=${n(s.g)}dB`);
+  }
+  return out.join(',');
+}
+
+/**
  * Frame a source inside W x H. Returns a filter chain (input already
  * scaled/converted) for fill, fit and blur modes with reframe position/zoom.
  */
-function framingChain(c, W, H, id) {
+function framingChain(c, W, H, id, pf = 'rgb24') {
   const fit = c.fit || 'fill';
   const fx = Number.isFinite(c.frame?.x) ? c.frame.x : 0.5;
   const fy = Number.isFinite(c.frame?.y) ? c.frame.y : 0.5;
@@ -107,8 +158,8 @@ function framingChain(c, W, H, id) {
   if (!w || !h) {
     // Unknown source size: classic centered framing.
     return fit === 'fill'
-      ? `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,format=rgb24,crop=${W}:${H}`
-      : `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgb24,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`;
+      ? `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,format=${pf},crop=${W}:${H}`
+      : `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=lanczos,format=${pf},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`;
   }
   const s = (fit === 'fill' ? Math.max(W / w, H / h) : Math.min(W / w, H / h)) * zoom;
   const sw = even(w * s);
@@ -120,16 +171,16 @@ function framingChain(c, W, H, id) {
     const bh = even(H / 6);
     return (
       `split=2[fg${id}][bgs${id}];` +
-      `[bgs${id}]scale=${bw}:${bh}:force_original_aspect_ratio=increase,format=rgb24,crop=${bw}:${bh},gblur=sigma=3,scale=${W}:${H}:flags=bicubic,colorchannelmixer=rr=0.72:gg=0.72:bb=0.72[bg${id}];` +
-      `[fg${id}]scale=${sw}:${sh}:flags=lanczos,format=rgb24[fgs${id}];` +
-      `[bg${id}][fgs${id}]overlay=${px}:${py}:format=rgb`
+      `[bgs${id}]scale=${bw}:${bh}:force_original_aspect_ratio=increase,format=${pf},crop=${bw}:${bh},gblur=sigma=3,scale=${W}:${H}:flags=bicubic,colorchannelmixer=rr=0.72:gg=0.72:bb=0.72[bg${id}];` +
+      `[fg${id}]scale=${sw}:${sh}:flags=lanczos,format=${pf}[fgs${id}];` +
+      `[bg${id}][fgs${id}]overlay=${px}:${py}:format=${pf === 'rgb24' ? 'rgb' : 'auto'}`
     );
   }
   const cx = Math.max(0, -px);
   const cy = Math.max(0, -py);
   const cw = Math.min(sw - cx, W - Math.max(0, px));
   const ch = Math.min(sh - cy, H - Math.max(0, py));
-  let chain = `scale=${sw}:${sh}:flags=lanczos,format=rgb24`;
+  let chain = `scale=${sw}:${sh}:flags=lanczos,format=${pf}`;
   if (cx > 0 || cy > 0 || cw < sw || ch < sh) chain += `,crop=${cw}:${ch}:${cx}:${cy}`;
   if (cw < W || ch < H) chain += `,pad=${W}:${H}:${Math.max(0, px)}:${Math.max(0, py)}:color=black`;
   return chain;
@@ -137,6 +188,18 @@ function framingChain(c, W, H, id) {
 
 /** Ken Burns style motion as zoompan expressions. */
 function motionChain(c, W, H, fps) {
+  const K = c.keys;
+  if (hasKeys(K, 'zoom') || hasKeys(K, 'px') || hasKeys(K, 'py')) {
+    // Keyframed camera: zoom >= 1 and a pan position 0..1 on each axis.
+    const tv = `(on/${fps})`;
+    const z = keyExpr((K.zoom || []).map((p) => ({ t: p.t, v: Math.max(1, Math.min(4, p.v)) })), tv) || '1';
+    const px = keyExpr(K.px, tv) || '0.5';
+    const py = keyExpr(K.py, tv) || '0.5';
+    return (
+      `,scale=${W * 2}:${H * 2}:flags=bicubic,` +
+      `zoompan=z='${z}':x='(1-1/zoom)*(${px})*iw':y='(1-1/zoom)*(${py})*ih':d=1:s=${W}x${H}:fps=${fps}`
+    );
+  }
   const m = c.motion;
   if (!m || !m.type || m.type === 'none') return '';
   const a = Math.max(0.02, Math.min(0.6, Number(m.amount) || 0.15));
@@ -217,8 +280,9 @@ function buildPlan(job) {
     const ramped = c.ramp && Math.abs((c.ramp.from || 1) - (c.ramp.to || 1)) > 1e-3;
     if (c.kind === 'video' && c.hasAudio && !c.muted && !ramped && idx != null) {
       const tempo = atempoChain(Number(c.speed) || 1);
+      const fx = fxChain(c.fx);
       graph.push(
-        `[${idx}:a]${AFMT},asetpts=PTS-STARTPTS,volume=${n(c.volume ?? 1)}${tempo ? ',' + tempo : ''},apad,atrim=end=${n(c.dur)},asetpts=PTS-STARTPTS[${label}]`
+        `[${idx}:a]${AFMT},asetpts=PTS-STARTPTS${fx ? ',' + fx : ''},volume=${n(c.volume ?? 1)}${tempo ? ',' + tempo : ''},apad,atrim=end=${n(c.dur)},asetpts=PTS-STARTPTS[${label}]`
       );
     } else {
       graph.push(`aevalsrc=0:c=stereo:s=48000:d=${n(c.dur)},${AFMT}[${label}]`);
@@ -234,8 +298,11 @@ function buildPlan(job) {
       const idx = clipInput(c);
       const lutFile = c.lut !== undefined ? c.lut : c.useLook !== false ? job.lut : null;
       const look = lutFile ? `,lut3d=file=${lutFile}:interp=tetrahedral` : '';
+      // HDR and log sources keep 16 bits per channel until the LUT has
+      // converted them to normal video.
+      const pf = c.hdr ? 'rgb48le' : 'rgb24';
       graph.push(
-        `[${idx}:v]${speedChain(c)}${framingChain(c, W, H, `c${i}`)},setsar=1,fps=${fps}${motionChain(c, W, H, fps)},format=rgb24${look},` +
+        `[${idx}:v]setpts=PTS-STARTPTS,${speedChain(c)}${framingChain(c, W, H, `c${i}`, pf)},setsar=1,fps=${fps}${motionChain(c, W, H, fps)},format=${pf}${look},` +
           `scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,` +
           `tpad=stop_mode=clone:stop_duration=2,trim=duration=${n(c.dur)},setpts=PTS-STARTPTS,fps=${fps}[v${i}]`
       );
@@ -246,6 +313,7 @@ function buildPlan(job) {
     vCur = 'v0';
     aCur = 'a0';
     let len = job.clips[0].dur;
+    const fxWindows = [];
     for (let i = 1; i < job.clips.length; i++) {
       const t = trans[i];
       const vOut = `vs${i}`;
@@ -260,11 +328,27 @@ function buildPlan(job) {
         const offset = len - t.dur;
         graph.push(`[${vCur}][v${i}]xfade=transition=${XFADE[t.type]}:duration=${n(t.dur)}:offset=${n(offset)}[${vOut}]`);
         graph.push(`[${aCur}][a${i}]acrossfade=d=${n(t.dur)}:c1=tri:c2=tri[${aOut}]`);
+        if (FX_TRANSITIONS.has(t.type)) fxWindows.push({ type: t.type, start: offset, dur: t.dur });
         len = offset + job.clips[i].dur;
       }
       vCur = vOut;
       aCur = aOut;
     }
+    // Whip pans get motion blur, glitches get split color channels.
+    const whip = fxWindows.filter((w) => w.type === 'whip');
+    const glitch = fxWindows.filter((w) => w.type === 'glitch');
+    if (whip.length) {
+      const en = whip.map((w) => `between(t,${n(w.start + w.dur * 0.2)},${n(w.start + w.dur * 0.8)})`).join('+');
+      graph.push(`[${vCur}]gblur=sigma=${n(W / 60, 2)}:sigmaV=0:enable='${en}'[vwhip]`);
+      vCur = 'vwhip';
+    }
+    if (glitch.length) {
+      const en = glitch.map((w) => `between(t,${n(w.start)},${n(w.start + w.dur)})`).join('+');
+      const r = Math.max(2, Math.round(W / 160));
+      graph.push(`[${vCur}]format=gbrp,rgbashift=rh=-${r}:bh=${r}:enable='${en}',format=yuv420p[vglitch]`);
+      vCur = 'vglitch';
+    }
+    job._fxWindows = fxWindows;
   } else {
     // Audio-only render (used for captions): clip sound placed at its start.
     const parts = [];
@@ -285,38 +369,71 @@ function buildPlan(job) {
     } else aCur = 'abase';
   }
 
-  // ---------- Overlay track (B-roll, picture in picture) ----------
+  // ---------- Overlay track (B-roll, picture in picture, green screen) ----------
   const overlayAudio = [];
   let v = vCur;
   (job.overlays || []).forEach((o, j) => {
     if (!(o.dur > 0) || o.start >= T) return;
     const idx = o.kind === 'image' ? addInput(['-loop', '1', '-framerate', String(fps), '-t', n(o.dur), '-i', o.path]) : addInput(['-ss', n(o.in || 0), '-t', n(o.dur), '-i', o.path]);
     if (!audioOnly) {
-      const look = o.lut ? `,lut3d=file=${o.lut}:interp=tetrahedral` : '';
+      const pf = o.hdr ? 'rgb48le' : 'rgb24';
+      const lut = o.lut ? `,lut3d=file=${o.lut}:interp=tetrahedral` : '';
+      const K = o.keys || {};
+      const keyed = o.key && o.key.color;
+      // Green screen: key before the look so a creative grade cannot shift
+      // the screen color. HDR sources are converted first.
+      let keyChain = '';
+      if (keyed) {
+        const kc = o.key.color.replace('#', '0x');
+        keyChain = `,colorkey=color=${kc}:similarity=${n(Math.max(0.01, o.key.similarity ?? 0.3), 3)}:blend=${n(Math.max(0, o.key.blend ?? 0.1), 3)}`;
+        if (o.key.spill) keyChain += o.key.spill === 'blue' ? ',despill=type=blue:green=0:blue=-1' : ',despill=type=green';
+      }
+      const colorAndKey = o.hdr || !keyed ? `${lut},format=rgba${keyChain}` : `,format=rgba${keyChain}${lut}`;
+      let x = '0';
+      let y = '0';
+      let body = '';
+      let pre = '';
+      const tl = `(t-${n(o.start)})`;
+      if (o.mode === 'pip' && o.box) {
+        const bw = even(o.box.w);
+        const bh = even(o.box.h);
+        const b = o.mask ? 0 : Math.max(0, Math.round(o.border?.w || 0));
+        body = `scale=${bw}:${bh}:flags=lanczos,format=${pf},setsar=1,fps=${fps}${colorAndKey}`;
+        const kx = keyExpr(K.x, tl, { scale: W });
+        const ky = keyExpr(K.y, tl, { scale: H });
+        const kw = keyExpr(K.w, 't', { scale: W });
+        pre = body;
+        body = '';
+        if (kw) body += `,scale=w='max(16,trunc((${kw})/2)*2)':h=-2:eval=frame:flags=bicubic`;
+        if (b > 0) body += kw ? `,pad=w='iw+${2 * b}':h='ih+${2 * b}':x=${b}:y=${b}:color=${(o.border.color || '#ffffff').replace('#', '0x')}:eval=frame` : `,pad=${bw + 2 * b}:${bh + 2 * b}:${b}:${b}:color=${(o.border.color || '#ffffff').replace('#', '0x')}`;
+        x = kx ? `'${kx}-${b}'` : String(Math.round(o.box.x) - b);
+        y = ky ? `'${ky}-${b}'` : String(Math.round(o.box.y) - b);
+      } else {
+        pre = `${framingChain(o, W, H, `o${j}`, pf)},setsar=1,fps=${fps}${colorAndKey}`;
+      }
+      // Mask: multiply the alpha with a feathered shape image.
+      let src = `[${idx}:v]setpts=PTS-STARTPTS,${pre}`;
+      if (o.mask) {
+        const mi = addInput(['-loop', '1', '-framerate', String(fps), '-t', n(o.dur + 1), '-i', o.mask]);
+        graph.push(`${src},split[om${j}c][om${j}a]`);
+        graph.push(`[om${j}a]alphaextract[om${j}x]`);
+        graph.push(`[${mi}:v]format=gray,setpts=PTS-STARTPTS[om${j}m]`);
+        graph.push(`[om${j}x][om${j}m]blend=all_mode=multiply:shortest=1[om${j}y]`);
+        graph.push(`[om${j}c][om${j}y]alphamerge[om${j}]`);
+        src = `[om${j}]null`;
+      }
       const fi = Math.min(o.fadeIn || 0, o.dur / 2);
       const fo = Math.min(o.fadeOut || 0, o.dur / 2);
       let fades = '';
       if (fi > 0) fades += `,fade=t=in:st=0:d=${n(fi)}:alpha=1`;
       if (fo > 0) fades += `,fade=t=out:st=${n(o.dur - fo)}:d=${n(fo)}:alpha=1`;
-      const op = o.opacity != null && o.opacity < 0.999 ? `,colorchannelmixer=aa=${n(Math.max(0, o.opacity), 3)}` : '';
-      let x = 0;
-      let y = 0;
-      let body;
-      if (o.mode === 'pip' && o.box) {
-        const bw = even(o.box.w);
-        const bh = even(o.box.h);
-        const b = Math.max(0, Math.round(o.border?.w || 0));
-        body = `scale=${bw}:${bh}:flags=lanczos,format=rgb24,setsar=1,fps=${fps}${look}`;
-        if (b > 0) body += `,pad=${bw + 2 * b}:${bh + 2 * b}:${b}:${b}:color=${(o.border.color || '#ffffff').replace('#', '0x')}`;
-        x = Math.round(o.box.x) - b;
-        y = Math.round(o.box.y) - b;
-      } else {
-        body = `${framingChain(o, W, H, `o${j}`)},setsar=1,fps=${fps}${look}`;
-      }
-      graph.push(
-        `[${idx}:v]${body},format=rgba${op}${fades},trim=duration=${n(o.dur)},setpts=PTS-STARTPTS+${n(o.start)}/TB[ov${j}]`
-      );
-      graph.push(`[${v}][ov${j}]overlay=${x}:${y}:eof_action=pass:format=auto[vo${j}]`);
+      const ko = keyExpr(K.opacity, 'T');
+      let op = '';
+      if (ko) op = `,format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*clip(${ko},0,1)*${n(o.opacity ?? 1, 3)}'`;
+      else if (o.opacity != null && o.opacity < 0.999) op = `,colorchannelmixer=aa=${n(Math.max(0, o.opacity), 3)}`;
+      graph.push(`${src}${body},format=rgba${op}${fades},trim=duration=${n(o.dur)},setpts=PTS-STARTPTS+${n(o.start)}/TB[ov${j}]`);
+      const animated = x.startsWith("'") || y.startsWith("'");
+      graph.push(`[${v}][ov${j}]overlay=x=${x}:y=${y}:eof_action=pass:format=auto${animated ? ':eval=frame' : ''}[vo${j}]`);
       v = `vo${j}`;
     }
     if (o.audio && o.hasAudio && o.kind === 'video') {
@@ -327,10 +444,54 @@ function buildPlan(job) {
   });
 
   if (!audioOnly) {
+    // ---------- Light leak and film burn transitions ----------
+    (job._fxWindows || []).forEach((w, k) => {
+      if (w.type !== 'leak' && w.type !== 'burn') return;
+      const file = job.fxImages?.[w.type];
+      if (!file) return;
+      const li = addInput(['-loop', '1', '-framerate', String(fps), '-t', n(w.dur), '-i', file]);
+      const h = w.dur / 2;
+      graph.push(`[${li}:v]format=rgba,fade=t=in:st=0:d=${n(h)}:alpha=1,fade=t=out:st=${n(h)}:d=${n(h)}:alpha=1,setpts=PTS-STARTPTS+${n(w.start)}/TB[lk${k}]`);
+      graph.push(`[${v}][lk${k}]overlay=0:0:eof_action=pass:format=auto[vlk${k}]`);
+      v = `vlk${k}`;
+    });
+    delete job._fxWindows;
+
+    // ---------- Privacy blur (tracked boxes) ----------
+    (job.blurs || []).forEach((bl, j) => {
+      if (!(bl.dur > 0) || bl.start >= T) return;
+      const bw = Math.min(W, even(bl.w));
+      const bh = Math.min(H, even(bl.h));
+      const pts = (bl.pts || []).length ? bl.pts : [{ t: bl.start, x: W / 2, y: H / 2 }];
+      const cx = keyExpr(pts.map((p) => ({ t: p.t, v: p.x })), 't', { smooth: false });
+      const cy = keyExpr(pts.map((p) => ({ t: p.t, v: p.y })), 't', { smooth: false });
+      const S = n(bl.start);
+      const E = n(Math.min(T, bl.start + bl.dur));
+      let fx;
+      if (bl.style === 'pixelate') {
+        const blocks = Math.max(3, Math.round(Math.min(bw, bh) / Math.max(4, (bl.strength ?? 0.5) * Math.min(W, H) * 0.06)));
+        fx = `scale=${Math.max(1, Math.round((bw / Math.min(bw, bh)) * blocks))}:${Math.max(1, Math.round((bh / Math.min(bw, bh)) * blocks))}:flags=area,scale=${bw}:${bh}:flags=neighbor`;
+      } else if (bl.style === 'black') {
+        fx = `drawbox=x=0:y=0:w=${bw}:h=${bh}:color=black:t=fill`;
+      } else {
+        fx = `gblur=sigma=${n(Math.max(4, (bl.strength ?? 0.5) * Math.min(bw, bh) * 0.4), 2)}:steps=3`;
+      }
+      graph.push(`[${v}]split[bm${j}][bs${j}]`);
+      let crop = `[bs${j}]crop=w=${bw}:h=${bh}:x='clip((${cx})-${bw / 2},0,iw-${bw})':y='clip((${cy})-${bh / 2},0,ih-${bh})',${fx},format=rgba`;
+      if (bl.mask) {
+        const mi = addInput(['-loop', '1', '-framerate', String(fps), '-t', n(T + 1), '-i', bl.mask]);
+        graph.push(`${crop}[bc${j}]`);
+        graph.push(`[${mi}:v]format=gray,scale=${bw}:${bh},setpts=PTS-STARTPTS[bk${j}]`);
+        graph.push(`[bc${j}][bk${j}]alphamerge[bb${j}]`);
+      } else graph.push(`${crop}[bb${j}]`);
+      graph.push(`[bm${j}][bb${j}]overlay=x='clip((${cx})-${bw / 2},0,W-${bw})':y='clip((${cy})-${bh / 2},0,H-${bh})':enable='between(t,${S},${E})':eval=frame:format=auto[vb${j}]`);
+      v = `vb${j}`;
+    });
+
     // ---------- Look: grain, frame (vignette + letterbox), titles ----------
     const grain = Math.round(Math.max(0, Math.min(1, job.grain || 0)) * 28);
     if (grain > 0) {
-      graph.push(`[${v}]noise=c0s=${grain}:c0f=t+u[vg]`);
+      graph.push(`[${v}]format=yuv420p,noise=c0s=${grain}:c0f=t+u[vg]`);
       v = 'vg';
     }
     if (job.frame) {
@@ -385,7 +546,7 @@ function buildPlan(job) {
     graph.push(`[${v}]${vFinal}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[vout]`);
   }
 
-  // ---------- Audio: voice bus, music bus, ducking, master ----------
+  // ---------- Audio: voice bus, music bus, sound effects, ducking, master ----------
   const audio = job.audio || {};
   const busFrom = (list, prefix) => {
     const labels = [];
@@ -394,7 +555,8 @@ function buildPlan(job) {
       const idx = addInput(['-ss', n(c.in || 0), '-t', n(c.dur), '-i', c.path]);
       const fi = Math.min(c.fadeIn || 0, c.dur / 2);
       const fo = Math.min(c.fadeOut || 0, c.dur / 2);
-      let chain = `[${idx}:a]${AFMT},asetpts=PTS-STARTPTS,volume=${n(c.volume ?? 1)}`;
+      const fx = fxChain(c.fx);
+      let chain = `[${idx}:a]${AFMT},asetpts=PTS-STARTPTS${fx ? ',' + fx : ''},volume=${n(c.volume ?? 1)}`;
       const env = envelopeExpr(c.env);
       if (env) chain += `,volume='${env}':eval=frame`;
       if (fi > 0) chain += `,afade=t=in:st=0:d=${n(fi)}`;
@@ -414,6 +576,7 @@ function buildPlan(job) {
 
   let voice = !audioOnly || include.has('voice') ? busFrom(job.voice, 'vo') : null;
   let music = !audioOnly || include.has('music') ? busFrom(job.music, 'mu') : null;
+  const sfx = !audioOnly ? busFrom(job.sfx, 'fx') : null;
 
   if (voice && audio.clean && CLEAN[audio.clean]) {
     graph.push(`[${voice}]${CLEAN[audio.clean]}[voc]`);
@@ -429,7 +592,7 @@ function buildPlan(job) {
     music = 'mud';
   }
 
-  const mixIn = [aCur, ...overlayAudio, voice, music].filter(Boolean);
+  const mixIn = [aCur, ...overlayAudio, voice, music, sfx].filter(Boolean);
   let master = mixIn.length === 1 ? `[${aCur}]anull` : `${mixIn.map((l) => `[${l}]`).join('')}amix=inputs=${mixIn.length}:normalize=0:duration=first:dropout_transition=0`;
   const lufs = Number(audio.loudness);
   if (audioOnly) {
@@ -473,4 +636,4 @@ function buildPlan(job) {
   return { args, filter: graph.join(';\n'), total: T };
 }
 
-module.exports = { buildPlan, sequenceTiming, envelopeExpr, atempoChain, XFADE, CLEAN };
+module.exports = { buildPlan, sequenceTiming, envelopeExpr, keyExpr, fxChain, atempoChain, XFADE, CLEAN };

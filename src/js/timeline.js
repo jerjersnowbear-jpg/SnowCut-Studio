@@ -1,15 +1,18 @@
 // Timeline: Titles, Overlay, Film (magnetic), Voice and Music lanes with drag,
 // trim, reorder, snapping (edges, playhead, markers, beats), transitions,
 // template slots, volume curves, markers and multi-select.
-import { store, filmTiming, aDur, ovDur, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, makeMarker, TRANSITIONS } from './store.js';
+import { store, filmTiming, aDur, ovDur, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, makeMarker, makeSfxClip, TRANSITIONS } from './store.js';
 import { el, fmtTime, clamp, icon } from './util.js';
+import { keyTimes, CAMERA_PROPS, OVERLAY_PROPS } from './keys.js';
 
 const TRACKS = [
-  { id: 'titles', name: 'Titles', icon: 'text', h: 42 },
-  { id: 'overlay', name: 'Overlay', icon: 'photo', h: 46 },
-  { id: 'film', name: 'Film', icon: 'film', h: 76 },
-  { id: 'voice', name: 'Voice', icon: 'mic', h: 56 },
-  { id: 'music', name: 'Music', icon: 'music', h: 56 },
+  { id: 'titles', name: 'Titles', icon: 'text', h: 40 },
+  { id: 'blur', name: 'Privacy', icon: 'eye', h: 30 },
+  { id: 'overlay', name: 'Overlay', icon: 'photo', h: 44 },
+  { id: 'film', name: 'Film', icon: 'film', h: 72 },
+  { id: 'voice', name: 'Voice', icon: 'mic', h: 52 },
+  { id: 'music', name: 'Music', icon: 'music', h: 52 },
+  { id: 'sfx', name: 'SFX', icon: 'bolt', h: 38 },
 ];
 const SNAP_PX = 8;
 const ENV_DB_MIN = -40;
@@ -24,8 +27,13 @@ const yToGain = (y) => {
   if (n < 0.02) return 0;
   return Math.pow(10, (n * (ENV_DB_MAX - ENV_DB_MIN) + ENV_DB_MIN) / 20);
 };
-const isAudioTrack = (t) => t === 'voice' || t === 'music';
-const itemDur = (track, it) => (track === 'titles' ? it.dur : track === 'overlay' ? ovDur(it) : aDur(it));
+const isAudioTrack = (t) => t === 'voice' || t === 'music' || t === 'sfx';
+const itemDur = (track, it) => (track === 'titles' || track === 'blur' ? it.dur : track === 'overlay' ? ovDur(it) : aDur(it));
+const keyDiamonds = (item, props, pps) => {
+  const ts = keyTimes(item, props);
+  if (!ts.length) return null;
+  return el('div', { class: 'kfs' }, ...ts.map((t) => el('i', { style: { left: `${t * pps}px` }, title: `Keyframe at ${t.toFixed(2)}s` })));
+};
 
 export class Timeline {
   constructor(root, preview, actions) {
@@ -102,18 +110,18 @@ export class Timeline {
   contentEnd() {
     const p = store.project;
     let end = filmTiming(p.film).total;
-    for (const c of [...p.voice, ...p.music]) end = Math.max(end, c.start + aDur(c));
+    for (const c of [...p.voice, ...p.music, ...p.sfx]) end = Math.max(end, c.start + aDur(c));
     for (const o of p.overlay) end = Math.max(end, o.start + ovDur(o));
-    for (const t of p.titles) end = Math.max(end, t.start + t.dur);
+    for (const t of [...p.titles, ...p.blur]) end = Math.max(end, t.start + t.dur);
     return end;
   }
   fitEnd() {
     const p = store.project;
     const film = filmTiming(p.film).total;
     let end = film;
-    for (const c of p.voice) end = Math.max(end, c.start + aDur(c));
+    for (const c of [...p.voice, ...p.sfx]) end = Math.max(end, c.start + aDur(c));
     for (const o of p.overlay) end = Math.max(end, o.start + ovDur(o));
-    for (const t of p.titles) end = Math.max(end, t.start + t.dur);
+    for (const t of [...p.titles, ...p.blur]) end = Math.max(end, t.start + t.dur);
     if (film <= 0) for (const c of p.music) end = Math.max(end, c.start + aDur(c));
     return Math.max(end * 1.04, 10);
   }
@@ -152,9 +160,9 @@ export class Timeline {
     const pts = [0, this.preview.time];
     const p = store.project;
     for (const it of filmTiming(p.film).items) if (!ex.has(it.clip.id)) pts.push(it.start, it.end);
-    for (const c of [...p.voice, ...p.music]) if (!ex.has(c.id)) pts.push(c.start, c.start + aDur(c));
+    for (const c of [...p.voice, ...p.music, ...p.sfx]) if (!ex.has(c.id)) pts.push(c.start, c.start + aDur(c));
     for (const o of p.overlay) if (!ex.has(o.id)) pts.push(o.start, o.start + ovDur(o));
-    for (const t of p.titles) if (!ex.has(t.id)) pts.push(t.start, t.start + t.dur);
+    for (const t of [...p.titles, ...p.blur]) if (!ex.has(t.id)) pts.push(t.start, t.start + t.dur);
     for (const k of p.markers) if (!ex.has(k.id)) pts.push(k.t);
     pts.push(...this.beatTimes());
     return pts;
@@ -220,6 +228,10 @@ export class Timeline {
         if (c.ramp) badges.push('ramp');
         if (c.motion && c.motion.type && c.motion.type !== 'none') badges.push('motion');
         if (c.stabilize) badges.push(m?.stab ? 'stable' : 'stabilizing');
+        if (c.voicePreset && c.voicePreset !== 'none') badges.push('voice fx');
+        if (c.color?.input && c.color.input !== 'auto' && c.color.input !== 'rec709') badges.push(c.color.input === 'hlg' || c.color.input === 'pq' ? 'HDR' : 'LOG');
+        else if (m?.hdr && (!c.color?.input || c.color.input === 'auto')) badges.push('HDR');
+        if (m?.reversedFrom) badges.push('reversed');
         if (c.color && (c.color.exposure || c.color.contrast || c.color.saturation || c.color.warmth || c.color.tint)) badges.push('color');
         film.append(
           el(
@@ -234,6 +246,7 @@ export class Timeline {
             badges.length ? el('div', { class: 'clip-tags' }, ...badges.map((b) => el('span', {}, b))) : null,
             el('div', { class: 'clip-label' }, c.kind === 'title' ? el('span', { class: 'tag' }, 'TITLE') : null, el('span', { class: 'name' }, label), el('span', { class: 'dur' }, fmtTime(it.dur))),
             c.muted || (c.kind === 'video' && m && !m.hasAudio) ? el('div', { class: 'clip-badge', html: icon('mute', 12) }) : null,
+            keyDiamonds(c, CAMERA_PROPS, pps),
             el('div', { class: 'h h-l' }),
             el('div', { class: 'h h-r' })
           )
@@ -272,7 +285,8 @@ export class Timeline {
           'div',
           { class: `clip overlay${isSel('overlay', o.id) ? ' sel' : ''}${m && m.offline ? ' offline' : ''}`, 'data-id': o.id, 'data-track': 'overlay', style: { left: `${o.start * pps}px`, width: `${Math.max(6, d * pps)}px` } },
           el('div', { class: 'clip-thumbs', style: m?.thumb ? { backgroundImage: `url("${m.thumb}")` } : {} }),
-          el('div', { class: 'clip-label' }, el('span', { class: 'tag' }, o.mode === 'pip' ? 'PIP' : 'B-ROLL'), el('span', { class: 'name' }, m ? m.name : 'Missing media'), el('span', { class: 'dur' }, fmtTime(d))),
+          el('div', { class: 'clip-label' }, el('span', { class: 'tag' }, o.key?.color ? 'KEYED' : o.mode === 'pip' ? 'PIP' : 'B-ROLL'), el('span', { class: 'name' }, m ? m.name : 'Missing media'), el('span', { class: 'dur' }, fmtTime(d))),
+          keyDiamonds(o, OVERLAY_PROPS, pps),
           el('div', { class: 'h h-l' }),
           el('div', { class: 'h h-r' })
         )
@@ -280,10 +294,10 @@ export class Timeline {
     }
 
     // Audio lanes
-    for (const track of ['voice', 'music']) {
+    for (const track of ['voice', 'music', 'sfx']) {
       const lane = this.lanes[track];
       lane.replaceChildren();
-      if (!p[track].length) lane.append(el('div', { class: 'lane-empty' }, track === 'voice' ? 'Voiceover and narration: music ducks under it automatically' : 'Drop music here'));
+      if (!p[track].length) lane.append(el('div', { class: 'lane-empty' }, track === 'voice' ? 'Voiceover and narration: music ducks under it automatically' : track === 'sfx' ? 'Sound effects: whooshes, hits, risers (Sound FX button above)' : 'Drop music here'));
       for (const c of p[track]) {
         const m = store.mediaById(c.mediaId);
         const d = aDur(c);
@@ -297,7 +311,7 @@ export class Timeline {
             style: { left: `${c.start * pps}px`, width: `${Math.max(6, d * pps)}px` },
           },
           el('div', { class: 'clip-wave', style: m && m.wave ? { backgroundImage: `url("${m.wave}")`, backgroundSize: `${fullW}px 100%`, backgroundPosition: `${-c.in * pps}px 0` } : {} }),
-          el('div', { class: 'clip-label' }, el('span', { class: 'name' }, m ? m.name : 'Missing media'), el('span', { class: 'dur' }, fmtTime(d))),
+          el('div', { class: 'clip-label' }, c.preset && c.preset !== 'none' ? el('span', { class: 'tag' }, c.preset.toUpperCase()) : null, el('span', { class: 'name' }, m ? m.name : 'Missing media'), el('span', { class: 'dur' }, fmtTime(d))),
           el('div', { class: 'h h-l' }),
           el('div', { class: 'h h-r' })
         );
@@ -311,8 +325,9 @@ export class Timeline {
           node.append(ticks);
         }
         const primary = store.selection?.track === track && store.selection.id === c.id;
-        if (primary) node.append(this.envelopeSvg(c, d * pps, 56));
-        else if (c.env && c.env.length) node.append(this.envelopeSvg(c, d * pps, 56, true));
+        const eh = track === 'sfx' ? 38 : 52;
+        if (primary) node.append(this.envelopeSvg(c, d * pps, eh));
+        else if (c.env && c.env.length) node.append(this.envelopeSvg(c, d * pps, eh, true));
         lane.append(node);
       }
     }
@@ -332,6 +347,21 @@ export class Timeline {
             style: { left: `${t.start * pps}px`, width: `${Math.max(6, t.dur * pps)}px` },
           },
           el('div', { class: 'clip-label', html: `${icon('text', 12)}` }, el('span', { class: 'name' }, (t.text || '').split('\n')[0] || 'Title')),
+          el('div', { class: 'h h-l' }),
+          el('div', { class: 'h h-r' })
+        )
+      );
+    }
+    // Privacy blur lane
+    const bl = this.lanes.blur;
+    bl.replaceChildren();
+    if (!p.blur.length) bl.append(el('div', { class: 'lane-empty' }, 'Blur faces, name tapes and plates from the Smart tab'));
+    for (const b of p.blur) {
+      bl.append(
+        el(
+          'div',
+          { class: `clip blurbox s-${b.style}${isSel('blur', b.id) ? ' sel' : ''}`, 'data-id': b.id, 'data-track': 'blur', style: { left: `${b.start * pps}px`, width: `${Math.max(6, b.dur * pps)}px` } },
+          el('div', { class: 'clip-label', html: icon('eye', 12) }, el('span', { class: 'name' }, b.label || (b.style === 'pixelate' ? 'Pixelate' : b.style === 'black' ? 'Black bar' : 'Blur')), (b.pts || []).length > 2 ? el('span', { class: 'dur' }, 'tracked') : null),
           el('div', { class: 'h h-l' }),
           el('div', { class: 'h h-r' })
         )
@@ -637,12 +667,13 @@ export class Timeline {
             } else {
               it.dur = clamp(d.handle === 'l' ? o.dur - dt : o.dur + dt, 0.5, 600);
             }
-          } else if (d.track === 'titles' || (d.track === 'overlay' && it.kind === 'image')) {
+          } else if (d.track === 'titles' || d.track === 'blur' || (d.track === 'overlay' && it.kind === 'image')) {
             if (d.handle === 'l') {
               const s = this.snapTime(clamp(o.start + dt, 0, o.start + o.dur - 0.3), d.id);
               snappedAt = s.snapped;
               it.start = s.t;
               it.dur = o.start + o.dur - it.start;
+              if (d.track === 'blur' && o.pts) it.pts = o.pts.map((q) => ({ ...q, t: q.t - (it.start - o.start) }));
             } else {
               const s = this.snapTime(o.start + Math.max(0.3, o.dur + dt), d.id);
               snappedAt = s.snapped;
@@ -738,7 +769,7 @@ export class Timeline {
   onDragOver(e, track) {
     const types = [...e.dataTransfer.types];
     if (!types.includes('application/x-snowcut-media') && !types.includes('Files')) return;
-    if (track === 'titles') return;
+    if (track === 'titles' || track === 'blur') return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
     const t = this.timeAt(e.clientX);
@@ -768,7 +799,7 @@ export class Timeline {
   onDrop(e, track) {
     const slotEl = e.target.closest?.('.k-slot');
     this.clearDropHint();
-    if (track === 'titles') return;
+    if (track === 'titles' || track === 'blur') return;
     e.preventDefault();
     const t = this.timeAt(e.clientX);
     const id = e.dataTransfer.getData('application/x-snowcut-media');
@@ -827,7 +858,7 @@ export class Timeline {
     }
     if (m.kind === 'image') return;
     if (m.kind === 'video' && !m.hasAudio) return;
-    const clip = makeAudioClip(m, this.snapTime(t, null).t);
+    const clip = track === 'sfx' ? makeSfxClip(m, this.snapTime(t, null).t) : makeAudioClip(m, this.snapTime(t, null).t);
     store.update((p) => p[track].push(clip));
     store.select({ track, id: clip.id });
     if (track === 'music') this.actions.analyzeBeats?.(m);

@@ -1,11 +1,11 @@
 {
   "name": "snowcut-studio",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Easy cinematic video and audio editor for Windows",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node test/plan-test.js && node test/plan-test2.js",
+    "test": "node test/plan-test.js && node test/plan-test2.js && node test/plan-test3.js && node test/services-test.js",
     "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "author": "Jeremy Snow",
@@ -28,6 +28,7 @@
       "main.js",
       "preload.js",
       "services.js",
+      "services2.js",
       "shared/**",
       "src/**",
       "assets/**",

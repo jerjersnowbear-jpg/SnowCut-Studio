@@ -8,6 +8,9 @@ import { bakeLut, isIdentity, parseCube, lutKey } from './looks.js';
 import { letterboxBar } from './looks.js';
 import { drawFrame, frameNeeded, drawTitle, drawTitleCard, titleAlpha, titleOffset, drawCredits, typeRate, titleChars, watermarkRect } from './overlays.js';
 import { mediaUrl } from './util.js';
+import { keyAt, cameraWindow, pipAt, presetStages } from './keys.js';
+import { resolveInput } from './colorin.js';
+import { drawMaskShape, fxImage } from './fxart.js';
 
 const LOOKAHEAD = 4;
 const KEEP_BEHIND = 2;
@@ -20,11 +23,19 @@ const hexRgba = (hex, a = 1) => {
 export function sourceFor(media, clip, track) {
   if (!media) return null;
   if (track === 'film' && clip?.stabilize && media.stab) return media.stab;
+  if ((track === 'film' || track === 'overlay') && resolveInput(clip?.color?.input, media) && media.rawProxy) return media.rawProxy;
   if (track === 'voice') {
     const lvl = store.project.audio.clean;
     if (lvl && lvl !== 'off' && media.cleaned?.[lvl] && store.previewClean !== false) return media.cleaned[lvl];
   }
   return media.proxy || media.path;
+}
+
+/** Clip color with the input conversion resolved (only when the raw proxy is ready in preview). */
+export function colorFor(clip, media, forExport = false) {
+  const input = resolveInput(clip?.color?.input, media);
+  if (!input || (!forExport && !media?.rawProxy)) return clip?.color ? { ...clip.color, input: null } : clip?.color;
+  return { ...(clip.color || {}), input };
 }
 
 export class Preview {
@@ -53,6 +64,8 @@ export class Preview {
     this.logo = { id: null, img: null };
     this.W = 960;
     this.H = 540;
+    this.frameWaiters = [];
+    this.renderHooks = new Set();
     const ro = new ResizeObserver(() => this.layout());
     ro.observe(stage.parentElement);
     this.layout();
@@ -256,10 +269,57 @@ export class Preview {
       rec.node = this.ctx.createMediaElementSource(rec.media);
       rec.gain = this.ctx.createGain();
       rec.gain.gain.value = 0;
-      rec.node.connect(rec.gain).connect(this.master);
+      rec.gain.connect(this.master);
+      rec.fxSig = null;
+      this.applyFx(rec, rec.fxWant || []);
     } catch {
       rec.node = null;
     }
+  }
+
+  /** Voice preset filters between the element and its gain (same stages as the export). */
+  applyFx(rec, stages) {
+    rec.fxWant = stages;
+    const sig = JSON.stringify(stages);
+    if (!this.ctx || !rec.node || rec.fxSig === sig) return;
+    try {
+      rec.node.disconnect();
+      for (const n of rec.fxNodes || []) n.disconnect();
+    } catch {}
+    const nodes = [];
+    for (const st of stages) {
+      if (st.type === 'comp') {
+        const c = this.ctx.createDynamicsCompressor();
+        c.threshold.value = st.threshold;
+        c.ratio.value = Math.min(20, st.ratio);
+        c.attack.value = st.attack;
+        c.release.value = st.release;
+        c.knee.value = 3;
+        const g = this.ctx.createGain();
+        g.gain.value = Math.pow(10, (st.makeup || 0) / 20);
+        nodes.push(c, g);
+      } else if (st.type === 'gain') {
+        const g = this.ctx.createGain();
+        g.gain.value = Math.pow(10, st.g / 20);
+        nodes.push(g);
+      } else {
+        const f = this.ctx.createBiquadFilter();
+        f.type = st.type;
+        f.frequency.value = st.f;
+        if (st.type === 'highpass' || st.type === 'lowpass') f.Q.value = -3.01;
+        else if (st.type === 'peaking') f.Q.value = st.q || 1;
+        if (st.g != null) f.gain.value = st.g;
+        nodes.push(f);
+      }
+    }
+    let prev = rec.node;
+    for (const n of nodes) {
+      prev.connect(n);
+      prev = n;
+    }
+    prev.connect(rec.gain);
+    rec.fxNodes = nodes;
+    rec.fxSig = sig;
   }
 
   element(key, kind, path, extra) {
@@ -342,6 +402,7 @@ export class Preview {
   syncMedia(rec, want, active, rate = 1) {
     const m = rec.media;
     if (!m) return;
+    rec.want = active ? want : null;
     const forward = this.playing && this.rate > 0;
     if (!active || !forward) {
       if (!m.paused) m.pause();
@@ -421,6 +482,7 @@ export class Preview {
       if (isActive) active.push({ it, rec, media: m });
       if (rec.media) {
         const local = Math.max(0, time - it.start);
+        this.applyFx(rec, presetStages(c.voicePreset));
         this.syncMedia(rec, c.in + localToSrc(c, local), isActive, speedAt(c, local));
         let g = c.muted || clipIsRamped(c) ? 0 : (c.volume ?? 1) * (audio.clipVolume ?? 1);
         if (isActive && audible) {
@@ -455,14 +517,16 @@ export class Preview {
     for (const [track, trackVol] of [
       ['voice', audio.voiceVolume ?? 1],
       ['music', audio.musicVolume ?? 1],
+      ['sfx', audio.sfxVolume ?? 1],
     ]) {
-      for (const c of project[track]) {
+      for (const c of project[track] || []) {
         const d = aDur(c);
         if (c.start + d < keepFrom || c.start > keepTo || c.start >= total) continue;
         const m = store.mediaById(c.mediaId);
         if (!m || m.offline || m.status === 'error') continue;
         const rec = this.element(c.id, 'audio', sourceFor(m, c, track));
         live.add(c.id);
+        if (track === 'voice') this.applyFx(rec, presetStages(c.preset));
         const isActive = time >= c.start && time < c.start + d;
         this.syncMedia(rec, c.in + Math.max(0, time - c.start), isActive);
         let g = 0;
@@ -511,23 +575,29 @@ export class Preview {
         const lod = Math.max(1, Math.log2(Math.max(w, h) / (Math.max(W, H) / 6)) + 1.6);
         blur = { rect: bg, lod };
       }
-      const win = card ? null : motionWindow(c.motion, Math.max(0, Math.min(1, (time - x.it.start) / x.it.dur)));
+      const local = time - x.it.start;
+      const win = card ? null : cameraWindow(c, local) || motionWindow(c.motion, Math.max(0, Math.min(1, local / x.it.dur)));
       if (win) {
         rect = applyWindow(rect, win);
         if (blur) blur.rect = applyWindow(blur.rect, win);
       }
-      return { source, rect, blur, lut: card ? null : this.lutFor(c.color) };
+      return { source, rect, blur, lut: card ? null : this.lutFor(colorFor(c, x.media)) };
     };
     const a = toLayer(active[0]);
     const b = toLayer(active[1]);
     let ttype = 'none';
     let progress = 0;
+    let fx = null;
+    let leak = null;
     if (active[1]) {
       ttype = active[1].it.ttype;
       progress = Math.max(0, Math.min(1, (time - active[1].it.start) / active[1].it.tdur));
+      if (ttype === 'whip' && progress >= 0.2 && progress <= 0.8) fx = { blur: W / 60 };
+      if (ttype === 'glitch') fx = { shift: Math.max(1, W / 160) };
+      if (ttype === 'leak' || ttype === 'burn') leak = { type: ttype, alpha: 1 - Math.abs(progress * 2 - 1) };
     }
     const overlays = [];
-    for (const { o, rec, d } of ovActive) {
+    for (const { o, rec, d, m } of ovActive) {
       let source = null;
       let w = 0;
       let h = 0;
@@ -540,20 +610,30 @@ export class Preview {
       const fo = Math.min(o.fadeOut || 0, d / 2);
       if (fi > 0 && local < fi) fade = Math.min(fade, local / fi);
       if (fo > 0 && local > d - fo) fade = Math.min(fade, (d - local) / fo);
-      const opacity = (o.opacity ?? 1) * Math.max(0, fade);
+      const kop = o.keys?.opacity?.length ? Math.max(0, Math.min(1, keyAt(o.keys.opacity, local, 1))) : 1;
+      const opacity = (o.opacity ?? 1) * Math.max(0, fade) * kop;
+      const color = colorFor(o, m);
+      const key = o.key?.color ? { color: hexRgba(o.key.color).slice(0, 3), similarity: Math.max(0.01, o.key.similarity ?? 0.3), blend: Math.max(0, o.key.blend ?? 0.1), spill: o.key.spill || null, first: !color?.input } : null;
+      const lut = this.lutFor(color);
       if (o.mode === 'pip') {
-        const box = pipBox(o, w, h, W, H);
-        const b = (o.border?.w || 0) * Math.min(W, H);
+        const box = pipBoxAt(o, w, h, W, H, local);
+        const mask = o.mask ? { source: this.maskCanvas(o, Math.round(box.w0), Math.round(box.h0)), mode: 'inner' } : null;
+        const b = mask ? 0 : (o.border?.w || 0) * Math.min(W, H);
         const inner = [box.x / W, box.y / H, box.w / W, box.h / H];
         const outer = [inner[0] - b / W, inner[1] - b / H, inner[2] + (2 * b) / W, inner[3] + (2 * b) / H];
-        overlays.push({ source, slot: `ov_${o.id}`, outer, inner, edge: hexRgba(o.border?.color, b > 0 ? 1 : 0), opacity, lut: this.lutFor(o.color) });
+        overlays.push({ source, slot: `ov_${o.id}`, outer, inner, edge: hexRgba(o.border?.color, b > 0 ? 1 : 0), opacity, lut, key, mask });
       } else {
-        overlays.push({ source, slot: `ov_${o.id}`, outer: [0, 0, 1, 1], inner: placeRect(w, h, W, H, o.fit, o.frame), edge: [0, 0, 0, 1], opacity, lut: this.lutFor(o.color) });
+        const mask = o.mask ? { source: this.maskCanvas(o, W, H), mode: 'frame' } : null;
+        overlays.push({ source, slot: `ov_${o.id}`, outer: [0, 0, 1, 1], inner: placeRect(w, h, W, H, o.fit, o.frame), edge: [0, 0, 0, 1], opacity, lut, key, mask });
       }
     }
+    if (leak && leak.alpha > 0) {
+      overlays.push({ source: this.fxCanvas(leak.type), slot: `fx_${leak.type}`, outer: [0, 0, 1, 1], inner: [0, 0, 1, 1], edge: [0, 0, 0, 0], opacity: leak.alpha, lut: null });
+    }
+    const regions = this.hideBlurs ? [] : this.blurRegions(time, W, H);
     const grain = ((project.look.grain || 0) * 28) / 219;
     if (this.comp.ok) {
-      this.comp.render({ a, b, ttype, progress, overlays, grain, seed: this.playing ? (now % 1000) / 1000 : 0.37 });
+      this.comp.render({ a, b, ttype, progress, overlays, grain, seed: this.playing ? (now % 1000) / 1000 : 0.37, fx, regions });
     } else if (this.fallback) {
       const g = this.fallback;
       g.fillStyle = '#000';
@@ -577,9 +657,11 @@ export class Preview {
     const ov = this.ov;
     ov.clearRect(0, 0, W, H);
     if (this.frameCache?.on && this.frameCache.canvas) ov.drawImage(this.frameCache.canvas, 0, 0);
-    for (const t of project.titles) {
-      const al = titleAlpha(t, time);
-      if (al <= 0 || t.start >= total) continue;
+    const capLang = project.captions?.lang || '';
+    for (const t0 of project.titles) {
+      const al = titleAlpha(t0, time);
+      if (al <= 0 || t0.start >= total) continue;
+      const t = t0.caption && capLang && t0.tr?.[capLang] != null ? { ...t0, id: `${t0.id}_${capLang}`, text: t0.tr[capLang] } : t0;
       this.drawTitleAt(ov, t, time, al);
     }
     const wm = project.watermark;
@@ -607,14 +689,81 @@ export class Preview {
         ov.restore();
       }
     }
+    for (const fn of this.renderHooks) fn(this);
+    if (this.frameWaiters.length) {
+      const settled = [...this.els.values()].every((r) => !r.media || r.want == null || r.error || (!r.media.seeking && r.media.readyState >= 2 && Math.abs(r.media.currentTime - r.want) < 0.06));
+      if (settled) {
+        const w = this.frameWaiters;
+        this.frameWaiters = [];
+        w.forEach((r) => r());
+      } else this.needsRender = true;
+    }
     if (this.playing) this.emit();
+  }
+
+  /** Resolves after the next frame is drawn with every visible video at the right time. */
+  waitFrame(timeout = 4000) {
+    return new Promise((resolve) => {
+      const t = setTimeout(resolve, timeout);
+      this.frameWaiters.push(() => {
+        clearTimeout(t);
+        resolve();
+      });
+      this.needsRender = true;
+    });
+  }
+
+  /** Mask image for an overlay at a size (cached until the mask changes). */
+  maskCanvas(o, w, h) {
+    this.maskCache = this.maskCache || new Map();
+    const sig = JSON.stringify([o.mask, w, h]);
+    let c = this.maskCache.get(o.id);
+    if (!c || c.sig !== sig) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(2, w);
+      canvas.height = Math.max(2, h);
+      drawMaskShape(canvas.getContext('2d'), canvas.width, canvas.height, o.mask);
+      c = { sig, canvas };
+      this.maskCache.set(o.id, c);
+    }
+    return c.canvas;
+  }
+  fxCanvas(type) {
+    this.fxCache = this.fxCache || {};
+    const key = `${type}|${this.W}x${this.H}`;
+    if (!this.fxCache[key]) this.fxCache[key] = fxImage(type, this.W, this.H);
+    return this.fxCache[key];
+  }
+  /** Privacy blur boxes active at time t, in the compositor's format. */
+  blurRegions(time, W, H) {
+    const out = [];
+    for (const bl of store.project.blur || []) {
+      if (time < bl.start || time >= bl.start + bl.dur) continue;
+      const pos = blurPosAt(bl, time - bl.start);
+      const bw = Math.min(1, bl.w);
+      const bh = Math.min(1, bl.h);
+      const x = Math.max(0, Math.min(1 - bw, pos.x - bw / 2));
+      const y = Math.max(0, Math.min(1 - bh, pos.y - bh / 2));
+      const r = { rect: [x, y, bw, bh], style: bl.style || 'blur', ellipse: bl.shape === 'ellipse' };
+      const pw = bw * W;
+      const ph = bh * H;
+      if (r.style === 'pixelate') {
+        const blocks = Math.max(3, Math.round(Math.min(pw, ph) / Math.max(4 * (H / 1080), (bl.strength ?? 0.5) * Math.min(W, H) * 0.06)));
+        r.amount = Math.max(1, Math.round((pw / Math.min(pw, ph)) * blocks));
+        r.ny = Math.max(1, Math.round((ph / Math.min(pw, ph)) * blocks));
+      } else if (r.style === 'blur') {
+        r.amount = Math.max(4 * (Math.min(W, H) / 1080), (bl.strength ?? 0.5) * Math.min(pw, ph) * 0.4) / Math.min(W, H);
+      }
+      out.push(r);
+    }
+    return out;
   }
 
   drawTitleAt(ov, t, time, alpha) {
     const W = this.W;
     const H = this.H;
     const look = store.project.look;
-    const baseSig = JSON.stringify([t.text, t.sub, t.style, t.color, t.size, look.letterbox, W, H]);
+    const baseSig = JSON.stringify([t.text, t.sub, t.style, t.color, t.size, t.font, look.letterbox, W, H]);
     if (t.style === 'credits' || t.anim === 'credits') {
       let c = this.titleCache.get(t.id);
       if (!c || c.sig !== baseSig) {
@@ -701,6 +850,26 @@ export class Preview {
       return null;
     }
   }
+}
+
+/** Center of a privacy blur box at local time t (linear between tracked points). */
+export function blurPosAt(bl, t) {
+  const pts = bl.pts || [];
+  if (!pts.length) return { x: 0.5, y: 0.5 };
+  return { x: keyAt(pts.map((p) => ({ t: p.t, v: p.x })), t, 0.5, false), y: keyAt(pts.map((p) => ({ t: p.t, v: p.y })), t, 0.5, false) };
+}
+
+/** PiP box at local time t, including keyframed position and size. w0/h0 is the largest size (for masks). */
+export function pipBoxAt(o, srcW, srcH, W, H, t) {
+  const p = pipAt(o, t);
+  if (!p.keyed) {
+    const b = pipBox(o, srcW, srcH, W, H);
+    return { ...b, w0: b.w, h0: b.h };
+  }
+  const w = Math.max(16, p.w * W);
+  const h = (w * srcH) / Math.max(1, srcW);
+  const wmax = Math.max(16, Math.max(p.w, ...(o.keys?.w || []).map((k) => k.v)) * W);
+  return { x: p.x * W, y: p.y * H, w, h, w0: wmax, h0: (wmax * srcH) / Math.max(1, srcW) };
 }
 
 /** Picture-in-picture box in pixels (keeps the source shape). */

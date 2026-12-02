@@ -9,6 +9,11 @@ export const TRANSITIONS = [
   { id: 'wipe', name: 'Wipe' },
   { id: 'slide', name: 'Slide' },
   { id: 'circle', name: 'Circle reveal' },
+  { id: 'zoom', name: 'Zoom punch' },
+  { id: 'whip', name: 'Whip pan' },
+  { id: 'glitch', name: 'Glitch' },
+  { id: 'leak', name: 'Light leak' },
+  { id: 'burn', name: 'Film burn' },
 ];
 
 export const ASPECTS = {
@@ -48,7 +53,7 @@ export const NO_COLOR = { exposure: 0, contrast: 0, saturation: 0, warmth: 0, ti
 
 export function newProject() {
   return {
-    version: 2,
+    version: 3,
     name: 'My Film',
     fps: 24,
     aspect: '16:9',
@@ -66,7 +71,8 @@ export function newProject() {
       lutPath: null,
       lutName: null,
     },
-    audio: { duck: true, duckAmount: 0.6, clean: 'medium', loudness: -14, clipVolume: 1, voiceVolume: 1, musicVolume: 1 },
+    audio: { duck: true, duckAmount: 0.6, clean: 'medium', loudness: -14, clipVolume: 1, voiceVolume: 1, musicVolume: 1, sfxVolume: 1 },
+    captions: { mode: 'burn', lang: '' },
     watermark: { mediaId: null, corner: 'br', size: 0.12, opacity: 0.85, margin: 0.035 },
     fadeIn: 1,
     fadeOut: 1.5,
@@ -75,6 +81,8 @@ export function newProject() {
     titles: [],
     voice: [],
     music: [],
+    sfx: [],
+    blur: [],
     markers: [],
   };
 }
@@ -165,7 +173,7 @@ export function filmTiming(film) {
 // ------------------------------------------------------------------ store
 const listeners = new Set();
 const HISTORY_LIMIT = 120;
-export const TRACK_LISTS = ['film', 'overlay', 'titles', 'voice', 'music'];
+export const TRACK_LISTS = ['film', 'overlay', 'titles', 'voice', 'music', 'sfx', 'blur'];
 
 export const store = {
   project: newProject(),
@@ -324,9 +332,9 @@ export const store = {
     return JSON.stringify(
       {
         app: 'SnowCut Studio',
-        version: 2,
+        version: 3,
         project: this.project,
-        media: this.media.map(({ id, path, name, kind, duration, width, height, hasAudio, beats, bpm }) => ({
+        media: this.media.map(({ id, path, name, kind, duration, width, height, hasAudio, beats, bpm, hdr, words, sfx }) => ({
           id,
           path,
           rel: dir ? relPath(dir, path) : null,
@@ -338,6 +346,9 @@ export const store = {
           hasAudio,
           beats,
           bpm,
+          hdr,
+          words,
+          sfx,
         })),
       },
       null,
@@ -363,6 +374,7 @@ export function migrate(p) {
   out.look = Object.assign(newProject().look, p.look || {});
   out.audio = Object.assign(newProject().audio, p.audio || {});
   out.watermark = Object.assign(newProject().watermark, p.watermark || {});
+  out.captions = Object.assign(newProject().captions, p.captions || {});
   for (const k of [...TRACK_LISTS, 'markers']) if (!Array.isArray(out[k])) out[k] = [];
   if (!ASPECTS[out.aspect]) out.aspect = '16:9';
   return out;
@@ -477,4 +489,12 @@ export function makeTitle(style, start) {
 
 export function makeMarker(t, label = '') {
   return { id: uid('k'), t, label };
+}
+
+/** Privacy blur box: size and tracked center points are fractions of the frame. */
+export function makeBlur(start, style = 'blur') {
+  return { id: uid('b'), start: Math.max(0, start || 0), dur: 4, w: 0.2, h: 0.26, style, strength: 0.7, shape: style === 'black' ? 'rect' : 'ellipse', pts: [{ t: 0, x: 0.5, y: 0.45 }], label: '' };
+}
+export function makeSfxClip(media, start) {
+  return { id: uid('s'), mediaId: media.id, start: Math.max(0, start || 0), in: 0, out: media.duration || 1, volume: 1, fadeIn: 0, fadeOut: 0, env: [] };
 }

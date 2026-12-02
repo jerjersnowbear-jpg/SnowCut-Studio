@@ -1,0 +1,114 @@
+[
+ {
+  "id": "whoosh",
+  "name": "Whoosh",
+  "group": "transition",
+  "file": "whoosh.flac",
+  "dur": 1.3
+ },
+ {
+  "id": "swoosh",
+  "name": "Fast swoosh",
+  "group": "transition",
+  "file": "swoosh.flac",
+  "dur": 0.6
+ },
+ {
+  "id": "riser",
+  "name": "Riser",
+  "group": "build up",
+  "file": "riser.flac",
+  "dur": 3.2
+ },
+ {
+  "id": "swell",
+  "name": "Reverse swell",
+  "group": "build up",
+  "file": "swell.flac",
+  "dur": 2.2
+ },
+ {
+  "id": "impact",
+  "name": "Boom impact",
+  "group": "hit",
+  "file": "impact.flac",
+  "dur": 3
+ },
+ {
+  "id": "hit",
+  "name": "Cinematic hit",
+  "group": "hit",
+  "file": "hit.flac",
+  "dur": 2.6
+ },
+ {
+  "id": "subdrop",
+  "name": "Sub drop",
+  "group": "hit",
+  "file": "subdrop.flac",
+  "dur": 2.6
+ },
+ {
+  "id": "rumble",
+  "name": "Low rumble",
+  "group": "tension",
+  "file": "rumble.flac",
+  "dur": 4.5
+ },
+ {
+  "id": "heartbeat",
+  "name": "Heartbeat",
+  "group": "tension",
+  "file": "heartbeat.flac",
+  "dur": 2.2
+ },
+ {
+  "id": "tick",
+  "name": "Clock tick",
+  "group": "tension",
+  "file": "tick.flac",
+  "dur": 2
+ },
+ {
+  "id": "shutter",
+  "name": "Camera shutter",
+  "group": "everyday",
+  "file": "shutter.flac",
+  "dur": 0.35
+ },
+ {
+  "id": "typewriter",
+  "name": "Typewriter",
+  "group": "everyday",
+  "file": "typewriter.flac",
+  "dur": 1.6
+ },
+ {
+  "id": "ding",
+  "name": "Ding",
+  "group": "everyday",
+  "file": "ding.flac",
+  "dur": 1.8
+ },
+ {
+  "id": "pop",
+  "name": "Pop",
+  "group": "everyday",
+  "file": "pop.flac",
+  "dur": 0.25
+ },
+ {
+  "id": "glitch",
+  "name": "Glitch",
+  "group": "digital",
+  "file": "glitch.flac",
+  "dur": 0.9
+ },
+ {
+  "id": "beep",
+  "name": "Censor beep",
+  "group": "digital",
+  "file": "beep.flac",
+  "dur": 1
+ }
+]

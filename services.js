@@ -166,12 +166,14 @@ async function ensureWhisper(model, progress) {
 }
 
 /** Transcribe a 16 kHz mono WAV. Returns words [{start, end, text}]. */
-async function transcribe(wav, { model = 'base.en', language = 'en' } = {}, progress = () => {}) {
+async function transcribe(wav, { model = 'base.en', language = 'en', translate = false, prompt = '' } = {}, progress = () => {}) {
   const st = await ensureWhisper(model, progress);
   const outBase = path.join(path.dirname(wav), 'whisper-out');
   const threads = Math.max(2, Math.min(8, os.cpus().length - 1));
   progress({ stage: 'Listening to your audio', p: 0 });
   const args = ['-m', st.model, '-f', wav, '-l', language || 'auto', '-t', String(threads), '-ml', '1', '-sow', '-oj', '-of', outBase, '-pp'];
+  if (translate) args.push('-tr');
+  if (prompt) args.push('--prompt', prompt);
   const dur = await durationOf(wav);
   const res = await runProc(st.exe, args, {
     cwd: path.dirname(st.exe),
