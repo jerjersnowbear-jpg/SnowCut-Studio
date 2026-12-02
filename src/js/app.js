@@ -904,6 +904,8 @@ const actions = {
       '-',
       { label: 'Show in folder', icon: 'folder', run: () => window.snow.showInFolder(m.path) },
       m.offline && { label: 'Find file...', icon: 'open', run: () => library.relink(m) },
+      m.status === 'error' && { label: 'Retry media import', run: () => library.retry(m) },
+      m.status === 'error' && { label: 'Show import error', run: () => toast(m.error || 'Unknown media error', 'error', 10000) },
       { label: 'Remove from project', icon: 'trash', run: () => library.remove(m) },
     ]);
   },

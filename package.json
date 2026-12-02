@@ -1,12 +1,12 @@
 {
   "name": "snowcut-studio",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Easy cinematic video and audio editor for Windows",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "test": "node test/plan-test.js && node test/plan-test2.js && node test/plan-test3.js && node test/services-test.js",
-    "dist": "electron-builder --win nsis --x64 --publish never"
+    "dist": "electron-builder --win nsis portable --x64 --publish never"
   },
   "author": "Jeremy Snow",
   "license": "MIT",
@@ -69,6 +69,9 @@
         "description": "SnowCut Studio project",
         "role": "Editor"
       }
-    ]
+    ],
+    "portable": {
+      "artifactName": "SnowCut-Studio-${version}-portable.${ext}"
+    }
   }
 }

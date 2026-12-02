@@ -5,20 +5,34 @@ const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { Readable } = require('stream');
 const { buildPlan } = require('./shared/render-plan');
 const services = require('./services');
 const services2 = require('./services2');
 
-const FFMPEG = (() => {
-  if (process.env.SNOWCUT_FFMPEG) return process.env.SNOWCUT_FFMPEG;
+// Resolve and execute the actual platform binary, not an ASAR virtual path.
+// Portable distributions may be unpacked under a different temporary directory.
+const ffmpegName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+const ffmpegCandidates = [];
+if (process.env.SNOWCUT_FFMPEG) ffmpegCandidates.push(process.env.SNOWCUT_FFMPEG);
+if (process.resourcesPath) {
+  ffmpegCandidates.push(path.join(process.resourcesPath, 'app.asar.unpacked', 'node_modules', 'ffmpeg-static', ffmpegName));
+  ffmpegCandidates.push(path.join(process.resourcesPath, ffmpegName));
+}
+try {
+  const bundled = require('ffmpeg-static');
+  if (typeof bundled === 'string') ffmpegCandidates.push(bundled.replace(/app\.asar(?=[\\/])/, 'app.asar.unpacked'));
+} catch {}
+ffmpegCandidates.push(ffmpegName);
+const engine = [...new Set(ffmpegCandidates)].find((candidate) => {
   try {
-    return require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
-  } catch {
-    return 'ffmpeg';
-  }
-})();
+    const result = spawnSync(candidate, ['-version'], { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+    return result.status === 0 && /ffmpeg version/i.test(result.stdout || '');
+  } catch { return false; }
+});
+const FFMPEG = engine || ffmpegCandidates[0];
+const engineError = 'FFmpeg could not start. Install the Windows SnowCut build or set SNOWCUT_FFMPEG to a working ffmpeg.exe, then restart SnowCut.';
 
 const SRC_DIR = path.join(__dirname, 'src');
 const ASSETS = path.join(__dirname, 'assets').replace('app.asar', 'app.asar.unpacked');
@@ -66,6 +80,8 @@ const MIME = {
   '.oga': 'audio/ogg',
   '.flac': 'audio/flac',
   '.wma': 'audio/x-ms-wma',
+  '.opus': 'audio/ogg',
+  '.3gp': 'video/3gpp',
 };
 const mimeFor = (p) => MIME[path.extname(p).toLowerCase()] || 'application/octet-stream';
 
@@ -139,6 +155,7 @@ async function handleProtocol(request) {
 // ---------------------------------------------------------------- ffmpeg helpers
 function run(args, { cwd, onStdout, input } = {}) {
   return new Promise((resolve, reject) => {
+    if (!engine) return reject(new Error(engineError));
     const proc = spawn(FFMPEG, args, { cwd, windowsHide: true });
     const out = [];
     let err = '';
@@ -147,7 +164,7 @@ function run(args, { cwd, onStdout, input } = {}) {
       err += d.toString();
       if (err.length > 200000) err = err.slice(-100000);
     });
-    proc.on('error', reject);
+    proc.on('error', (err) => reject(new Error('FFmpeg could not run (' + (err.code || err.message) + '). Check the SnowCut installation.')));
     proc.on('close', (code) => resolve({ code, stdout: Buffer.concat(out), stderr: err, proc }));
     if (input) proc.stdin.end(input);
   });
@@ -159,6 +176,8 @@ function parseTime(h, m, s) {
 
 async function probe(file) {
   const kind = kindOf(file);
+  if (!kind) throw new Error('Unsupported file type.');
+  try { await fsp.access(file, fs.constants.R_OK); } catch { throw new Error('File not found or not readable. Check its location and permissions.'); }
   const { stderr } = await run(['-hide_banner', '-i', file]);
   if (/No such file|Invalid data found/i.test(stderr)) throw new Error('This file could not be read.');
   const dm = /Duration: (\d+):(\d+):([\d.]+)/.exec(stderr);
@@ -193,7 +212,10 @@ async function probe(file) {
     if (r) rotation = Math.round(parseFloat(r[1]));
   }
   if (Math.abs(rotation) === 90 || Math.abs(rotation) === 270) [width, height] = [height, width];
-  if (kind === 'image') duration = 0;
+  if (kind === 'image') {
+    if (!hasVideo || !width || !height) throw new Error('No readable image found in this file.');
+    duration = 0;
+  }
   if (kind === 'video' && !hasVideo) throw new Error('No video stream found in this file.');
   if (kind === 'audio' && !hasAudio) throw new Error('No audio found in this file.');
   return { kind, duration, width, height, fps, hasAudio, hasVideo, hdr: kind === 'video' ? hdr : null, bits };
@@ -225,7 +247,9 @@ async function makeProxy(file, sender, opts = {}) {
   await fsp.mkdir(dir, { recursive: true });
   const stat = await fsp.stat(file);
   const key = crypto.createHash('sha1').update(file + stat.size + stat.mtimeMs).digest('hex').slice(0, 16) + (opts.raw ? '-raw' : '');
-  const out = path.join(dir, key + '.mp4');
+  const audioOnly = kindOf(file) === 'audio';
+  const ext = audioOnly ? '.wav' : '.mp4';
+  const out = path.join(dir, key + ext);
   try {
     await fsp.access(out);
     return out;
@@ -233,8 +257,8 @@ async function makeProxy(file, sender, opts = {}) {
   if (proxyJobs.has(out)) return proxyJobs.get(out);
   const job = (async () => {
     const info = await probe(file);
-    const tmp = out + '.part.mp4';
-    const args = [
+    const tmp = out + '.part' + ext;
+    const args = audioOnly ? ['-hide_banner', '-y', '-i', file, '-vn', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-progress', 'pipe:1', '-nostats', tmp] : [
       '-hide_banner', '-y', '-i', file,
       // Raw proxies keep HDR and LOG signals untouched (tagged as normal
       // video) so the preview can apply the same conversion as the export.
@@ -252,7 +276,10 @@ async function makeProxy(file, sender, opts = {}) {
         }
       },
     });
-    if (res.code !== 0) throw new Error('Could not prepare this video for preview.');
+    if (res.code !== 0) {
+      await fsp.rm(tmp, { force: true }).catch(() => {});
+      throw new Error('Could not prepare this media for preview: ' + (res.stderr.trim().split(/\r?\n/).slice(-2).join(' ') || 'conversion failed'));
+    }
     await fsp.rename(tmp, out);
     return out;
   })();
@@ -436,6 +463,32 @@ if (!gotLock) {
     session.defaultSession.setPermissionRequestHandler((_wc, perm, cb, details) => cb(perm === 'media' && !(details?.mediaTypes || []).includes('video')));
     session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media');
     protocol.handle(SCHEME, handleProtocol);
+    if (process.argv.includes('--media-smoke-test')) {
+      (async () => {
+        const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'snowcut-media-smoke-'));
+        try {
+          const fixtures = [
+            ['sample photo.png', 'image', ['-f', 'lavfi', '-i', 'color=c=blue:s=64x64', '-frames:v', '1']],
+            ['sample video.mp4', 'video', ['-f', 'lavfi', '-i', 'color=c=blue:s=64x64:r=10:d=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p']],
+            ['sample audio.wav', 'audio', ['-f', 'lavfi', '-i', 'sine=f=440:d=1']]
+          ];
+          for (const [name, kind, args] of fixtures) {
+            const file = path.join(dir, name);
+            const result = await run(['-hide_banner', '-loglevel', 'error', '-y', ...args, file]);
+            if (result.code !== 0) throw new Error(result.stderr);
+            const info = await probe(file);
+            if (info.kind !== kind || (kind !== 'audio' && !info.width) || (kind !== 'image' && !info.duration)) throw new Error('Invalid metadata for ' + name);
+            const preview = kind === 'audio' ? await waveform(file) : await thumbnail(file, kind, info.duration);
+            if (!preview) throw new Error('Preview generation failed for ' + name);
+          }
+          app.exit(0);
+        } catch (err) {
+          console.error(err);
+          app.exit(1);
+        } finally { await fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+      })().catch((err) => { console.error(err); app.exit(1); });
+      return;
+    }
     pendingOpen = fileArg(process.argv);
     createWindow();
   });
@@ -553,7 +606,7 @@ ipcMain.handle('close-now', () => {
   if (win) win.close();
   return true;
 });
-ipcMain.handle('app-info', () => ({ version: app.getVersion(), ffmpeg: FFMPEG }));
+ipcMain.handle('app-info', () => ({ version: app.getVersion(), ffmpeg: FFMPEG, ffmpegReady: Boolean(engine), ffmpegError: engine ? null : engineError }));
 
 // ---------------------------------------------------------------- v2 services
 const taskProgress = (e, task) => (d) => !e.sender.isDestroyed() && e.sender.send('task-progress', { task, ...d });

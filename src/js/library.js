@@ -122,7 +122,8 @@ export class Library {
         await this.prepare(m);
         store.setDirty(true);
       }
-      if (m.status !== 'error') added.push(m);
+      else if (m.status === 'error' || m.offline) await this.retry(m);
+      if (m.status === 'ready') added.push(m);
     }
     if (target?.slot && added[0] && added[0].kind !== 'audio') {
       const m = added[0];
@@ -138,14 +139,26 @@ export class Library {
     return added;
   }
 
+  async retry(m) {
+    m.status = 'loading';
+    m.offline = false;
+    delete m.error;
+    delete m.proxy;
+    store.emit({ kind: 'media' });
+    await this.prepare(m);
+    store.setDirty(true);
+    this.actions.mediaChanged?.();
+  }
+
   /** Probe, thumbnail, waveform and (if needed) a preview proxy. */
   async prepare(m) {
     try {
       const info = await window.snow.probe(m.path);
       Object.assign(m, { duration: info.duration, width: info.width, height: info.height, hasAudio: info.hasAudio, fps: info.fps, hdr: info.hdr || null, bits: info.bits || 8 });
       m.offline = false;
-      if (m.kind !== 'audio') m.thumb = await window.snow.thumbnail(m.path, m.kind, m.duration);
-      if (m.kind === 'audio') m.wave = await window.snow.waveform(m.path);
+      delete m.error;
+      if (m.kind !== 'audio') m.thumb = await window.snow.thumbnail(m.path, m.kind, m.duration).catch(() => null);
+      if (m.kind === 'audio') m.wave = await window.snow.waveform(m.path).catch(() => null);
       store.emit({ kind: 'media' });
       const ok = await canPlay(m.path, m.kind);
       if (!ok) {
@@ -154,6 +167,7 @@ export class Library {
         m.progress = 0;
         store.emit({ kind: 'media' });
         m.proxy = await window.snow.makeProxy(m.path);
+        if (!(await canPlay(m.proxy, m.kind))) throw new Error('The converted preview could not be decoded.');
       }
       if (m.kind === 'video' && m.hasAudio && this.usedOnAudio(m.id)) m.wave = m.wave || (await window.snow.waveform(m.path));
       m.status = 'ready';
@@ -314,7 +328,7 @@ export class Library {
         status = el('div', { class: 'status' }, el('div', {}, el('div', { class: 'spin' }), `Optimizing for preview ${Math.round((m.progress || 0) * 100)}%`));
       else if (m.offline)
         status = el('div', { class: 'status' }, el('div', {}, 'File not found', el('br'), el('button', { class: 'btn small', style: { marginTop: '6px' }, onclick: () => this.relink(m) }, 'Find file...')));
-      else if (m.status === 'error') status = el('div', { class: 'status', title: m.error || '' }, 'Cannot use this file');
+      else if (m.status === 'error') status = el('div', { class: 'status', title: m.error || '' }, el('div', {}, 'Cannot use this file', el('br'), el('button', { class: 'btn small', title: m.error || '', onclick: (e) => { e.stopPropagation(); this.retry(m); } }, 'Retry'), el('button', { class: 'btn small', onclick: (e) => { e.stopPropagation(); toast(m.error || 'Unknown media error', 'error', 10000); } }, 'Details')));
       const card = el(
         'div',
         {
