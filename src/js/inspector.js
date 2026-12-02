@@ -166,7 +166,7 @@ export class Inspector {
     this.tasks = new Map();
     this.refreshers = [];
     let lastRefresh = 0;
-    this.tts = { engine: localStorage.getItem('snowcut.tts')==='windows'?'windows':'piper', voice: localStorage.getItem('snowcut.ttsVoice') || '', rate: 1, text: '' };
+    this.tts = { engine: localStorage.getItem('snowcut.tts')==='windows'?'windows':'piper', voice: localStorage.getItem('snowcut.ttsVoice') || '', rate: 1, pitch:0, pronunciation:'', text: '' };
     this.cap = { include: 'voice', lang: 'en', model: 'base', style: null };
     for (const t of TABS) this.tabsEl.append(el('button', { 'data-tab': t.id, html: `${icon(t.icon, 15)}<span>${t.name}</span>`, onclick: () => this.show(t.id) }));
     this.refreshTiles = debounce(() => this.paintLookTiles(), 120);
@@ -573,6 +573,8 @@ export class Inspector {
     engineSel.value=s.engine;
     const text=el('textarea',{class:'field',rows:7,placeholder:'Type or paste your narration here…','aria-label':'Narration script',maxlength:20000});
     text.value=s.text;
+    const pronunciation=el('textarea',{class:'field',rows:3,placeholder:'Optional pronunciation replacements, one per line: original=spoken form'});pronunciation.value=s.pronunciation||'';pronunciation.oninput=()=>s.pronunciation=pronunciation.value;
+    const pitch=el('input',{type:'range',min:-6,max:6,step:1,value:s.pitch||0,'aria-label':'Pitch in semitones'}),pitchLabel=el('output',{},String(s.pitch||0)+' st');pitch.oninput=()=>{s.pitch=Number(pitch.value);pitchLabel.textContent=s.pitch+' st';};
     const summary=el('p',{class:'hint',role:'status'});
     const info=el('p',{class:'hint',role:'status'});
     const player=el('audio',{controls:true,preload:'metadata',style:{width:'100%',display:'none'}});
@@ -620,7 +622,8 @@ export class Inspector {
       s.busy=true;player.pause();this.preview.pause();refresh();
       info.textContent=previewOnly?'Generating voice sample…':'Generating narration…';
       try{
-        const file=await window.snow.ttsSpeak({engine:s.engine,voice:voiceSel.value,text:script,rate:s.rate});
+        let spoken=script;for(const line of (s.pronunciation||'').split(/\r?\n/).slice(0,100)){const eq=line.indexOf('=');if(eq>0){const from=line.slice(0,eq).trim(),to=line.slice(eq+1).trim();if(from&&to)spoken=spoken.split(from).join(to);}}
+        const file=await window.snow.ttsSpeak({engine:s.engine,voice:voiceSel.value,text:spoken,rate:s.rate,pitch:s.pitch||0});
         if(previewOnly){player.src=mediaUrl(file);player.style.display='block';info.textContent='Sample ready. Press play to listen.';}
         else{
           if(store.project!==target)throw Error('Project changed during generation. The audio was saved to your Voiceovers folder.');
@@ -636,7 +639,7 @@ export class Inspector {
       el('div',{class:'voice-profiles'},profileButtons),
       el('div',{class:'row two'},el('label',{},'Engine'),engineSel),
       el('div',{class:'row two'},el('label',{},'Voice'),voiceSel),text,summary,
-      el('div',{class:'row'},el('label',{},'Speed'),speed,speedLabel),
+      el('div',{class:'row'},el('label',{},'Speed'),speed,speedLabel),el('div',{class:'row'},el('label',{},'Pitch'),pitch,pitchLabel),pronunciation,
       el('div',{class:'btn-row'},audition,go),player,info,status('tts'),
       el('button',{class:'btn small',onclick:()=>this.actions.offlineModels?.()},'Install offline voices'),hint('No accounts, tokens or cloud voices. Install Piper models once or choose installed Windows voices. Audio stays on your PC.'));
     loadVoices();return wrap;

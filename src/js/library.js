@@ -116,7 +116,7 @@ export class Library {
       }
       let m = store.media.find((x) => x.path === p);
       if (!m) {
-        m = { id: uid('m'), path: p, name: basename(p), kind, status: 'loading', duration: 0, alpha: /[\\/]ai-media[\\/].*[\\/]cutout\.(png|webm)$/i.test(p) };
+        m = { id: uid('m'), path: p, name: basename(p), kind, status: 'loading', duration: 0, alpha: /[\\/]ai-media[\\/].*[\\/]cutout\.(png|webm)$/i.test(p)||/[\\/]generated-assets[\\/]sticker-\d+-\d+\.webm$/i.test(p) };
         store.media.push(m);
         store.emit({ kind: 'media' });
         await this.prepare(m);

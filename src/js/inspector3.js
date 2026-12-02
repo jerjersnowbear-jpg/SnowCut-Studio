@@ -501,9 +501,11 @@ export function renderSmart(insp) {
             if (r.length) cuts.set(it.clip.id, r);
           }
           if (!cuts.size) return toast('No pauses that long were found.');
+          const ranges=[...cuts.values()].flat();const removed=ranges.reduce((sum,x)=>sum+x.b-x.a,0);
+          if(!window.confirm('Remove '+ranges.length+' quiet ranges (approximately '+removed.toFixed(1)+' source seconds)? Undo is available.'))return;
           let r;
           store.update((pp) => (r = applyCuts(pp, cuts, { ripple: sm.ripple })));
-          toast(`Removed ${r.cuts} pause(s), ${r.removed.toFixed(1)}s shorter`, 'ok');
+          if(r)toast(`Removed ${r.cuts} pause(s), ${r.removed.toFixed(1)}s shorter`, 'ok');
         }, 'btn small primary')
       ),
       hint('Great for interviews and talking to camera. Undo (Ctrl+Z) brings everything back.')

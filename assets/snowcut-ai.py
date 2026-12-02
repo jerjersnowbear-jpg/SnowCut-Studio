@@ -68,18 +68,50 @@ def stems(args):
         if not p.is_file() or p.stat().st_size < 44:
             raise RuntimeError("Missing audio stem: " + name)
 
+def upscale(args):
+    import cv2
+    if not args.model or not pathlib.Path(args.model).is_file():
+        raise RuntimeError('Install and select a compatible local FSRCNN x2 .pb model.')
+    sr = cv2.dnn_superres.DnnSuperResImpl_create()
+    sr.readModel(args.model)
+    sr.setModel('fsrcnn', 2)
+    src, out = pathlib.Path(args.input), pathlib.Path(args.output)
+    with tempfile.TemporaryDirectory(prefix='snowcut-upscale-') as td:
+        root = pathlib.Path(td)
+        frames = root / 'frames'; frames.mkdir()
+        ff(args.ffmpeg, ['-i', str(src), '-t', '30', '-an', '-vf',
+            r'fps=24,scale=-2:min(720\,ih):flags=bicubic', str(frames / '%06d.png')])
+        files = sorted(frames.glob('*.png'))
+        if not files:
+            raise RuntimeError('No video frames decoded.')
+        for i, f in enumerate(files):
+            im = cv2.imread(str(f))
+            if im is None:
+                raise RuntimeError('Invalid frame')
+            up = sr.upsample(im)
+            if not cv2.imwrite(str(f), up):
+                raise RuntimeError('Could not save upscaled frame')
+            if i % 12 == 0:
+                print(f'PROGRESS {i / len(files):.4f}', flush=True)
+        ff(args.ffmpeg, ['-framerate', '24', '-i', str(frames / '%06d.png'), '-i', str(src),
+            '-map', '0:v:0', '-map', '1:a:0?', '-t', str(len(files)/24),
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-c:a', 'aac', str(out)])
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["cutout", "stems"])
+    parser.add_argument("action", choices=["cutout", "stems", "upscale"])
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--ffmpeg", required=True)
     parser.add_argument("--kind", choices=["image", "video"], default="image")
     parser.add_argument("--duration", type=float, default=30)
+    parser.add_argument("--model")
     args = parser.parse_args()
     if args.action == "cutout":
         args.duration = max(0.1, min(30, args.duration))
         cutout(args)
+    elif args.action == 'upscale':
+        upscale(args)
     else:
         stems(args)
 

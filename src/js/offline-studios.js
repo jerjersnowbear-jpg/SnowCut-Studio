@@ -1,6 +1,7 @@
-import {store,trackLocked,makeAudioClip,makeSfxClip,makeOverlay} from './store.js';
+import {store,trackLocked,makeAudioClip,makeSfxClip,makeOverlay,makeFilmClip} from './store.js';
 import {el,toast,mediaUrl} from './util.js';
 import {KINETIC_STYLES,makeKinetic,parseTimedWords} from './kinetic.js';
+import {motionPresets,titleFromPreset,transitionPresets} from './motion-presets.js';
 export async function assetsDialog({modal,library,preview}){
  const list=await window.snow.assetCatalog();let player,closed=false;
  try{await modal({title:'Offline original audio library · 300 assets',width:740,body:close=>{
@@ -35,11 +36,15 @@ export async function kineticDialog({modal,preview}){
  }});
 }
 export async function captureDialog({modal,library,preview}){
- let screen,cam,mic,record,output,raf=0,timer,closed=false,chunks=[],bytes=0,savePromise;
- const stopTracks=()=>{for(const stream of [screen,cam,mic,output])stream?.getTracks().forEach(t=>t.stop());cancelAnimationFrame(raf);clearTimeout(timer);};
+ let screen,cam,mic,record,output,raf=0,promptRaf=0,timer,closed=false,chunks=[],bytes=0,savePromise;
+ const stopTracks=()=>{for(const stream of [screen,cam,mic,output])stream?.getTracks().forEach(t=>t.stop());cancelAnimationFrame(raf);cancelAnimationFrame(promptRaf);promptRaf=0;clearTimeout(timer);};
  try{await modal({title:'Screen & camera recorder',width:720,body:close=>{
   const mode=el('select',{class:'field'},...['Screen','Camera','Screen + camera'].map(x=>el('option',{value:x},x)));
   const micBox=el('input',{type:'checkbox'}),script=el('textarea',{class:'field',rows:4,placeholder:'Optional teleprompter script (not recorded)'});
+  const prompt=el('div',{style:{maxHeight:'96px',overflowY:'auto',whiteSpace:'pre-wrap',fontSize:'20px',background:'#111',padding:'8px'}});let last=0;
+  const promptSpeed=el('input',{type:'range',min:10,max:100,value:35,'aria-label':'Teleprompter scroll speed'});
+  const scrollPrompt=now=>{if(!last)last=now;prompt.scrollTop+=(now-last)*Number(promptSpeed.value)/1000;last=now;promptRaf=requestAnimationFrame(scrollPrompt);};
+  const promptToggle=el('button',{class:'btn small',onclick:()=>{if(promptRaf){cancelAnimationFrame(promptRaf);promptRaf=0;last=0;}else{prompt.textContent=script.value;prompt.scrollTop=0;last=0;promptRaf=requestAnimationFrame(scrollPrompt);}}},'Start / pause teleprompter');
   const canvas=el('canvas',{width:1280,height:720,style:{width:'100%',background:'#111'}});
   const stat=el('p',{class:'hint'},'Local recording. Screen picker opens only when you start. Maximum 10 minutes or 256 MB per take.');
   const stop=el('button',{class:'btn',disabled:true,onclick:()=>{if(record?.state==='recording')record.stop();}},'Stop & save');
@@ -64,10 +69,42 @@ export async function captureDialog({modal,library,preview}){
     record.start(1000);timer=setTimeout(()=>{if(record.state==='recording')record.stop();},600000);stop.disabled=false;stat.textContent='Recording locally. Stop to save.';
    }catch(err){stopTracks();stat.textContent=String(err.message||err);start.disabled=false;mode.disabled=false;micBox.disabled=false;}
   }},'Start recording');
-  return el('div',{},mode,el('label',{},micBox,' Include microphone'),canvas,script,el('div',{class:'btn-row'},start,stop),stat);
+  return el('div',{},mode,el('label',{},micBox,' Include microphone'),canvas,script,prompt,el('div',{class:'btn-row'},promptToggle,promptSpeed),el('div',{class:'btn-row'},start,stop),stat);
  }});}finally{closed=true;if(record?.state==='recording')record.stop();stopTracks();}
 }
 export async function tutorialDialog({modal}){
  const steps=['Create a project or choose a template.','Import clips from your PC.','Drag clips into the Film track or independent film layers.','Add music and narration.','Select a title and drag it in the preview.','Generate kinetic word layers using a local speech model.','Select Export, choose a format, and save locally.'];
  await modal({title:'Quick start · Interactive checklist',width:540,body:el('div',{},...steps.map(x=>el('label',{class:'row'},el('input',{type:'checkbox'}),x)))});
+}
+
+export async function visualLibraryDialog({modal,library,preview}){
+ const list=await window.snow.visualCatalog();let closed=false,player,busy=false;
+ try{await modal({title:'Animated assets · 200 original designs',width:740,body:close=>{
+  const type=el('select',{class:'field'},el('option',{value:'background'},'100 animated backgrounds'),el('option',{value:'sticker'},'100 animated stickers'));
+  const search=el('input',{class:'field',placeholder:'Search designs'}),stat=el('p',{class:'hint'}),grid=el('div',{style:{maxHeight:'44vh',overflowY:'auto'}});
+  player=el('video',{controls:true,loop:true,muted:true,style:{width:'100%',maxHeight:'180px',display:'none'}});
+  async function action(item,add){if(busy)return;busy=true;stat.textContent='Rendering '+item.name+' locally…';try{
+   const f=await window.snow.visualGenerate(item.id);if(closed)return;
+   if(!add){player.src=mediaUrl(f);player.style.display='block';await player.play();stat.textContent='Preview ready';return;}
+   const track=item.kind==='sticker'?'overlay':'film';if(trackLocked(store.project,track))throw Error('Unlock '+track+' first.');
+   const [m]=await library.importPaths([f]);if(!m||m.status!=='ready')throw Error('Generated asset could not be decoded.');
+   m.name=item.name;if(item.kind==='sticker'){m.alpha=true;delete m.proxy;const o=makeOverlay(m,preview.time,'full');o.fadeIn=0;o.fadeOut=0;store.update(p=>p.overlay.push(o));store.select({track:'overlay',id:o.id});}
+   else library.addToFilm(m);close(true);
+  }catch(err){stat.textContent=String(err.message||err);}finally{busy=false;}}
+  function render(){grid.replaceChildren(...list.filter(x=>x.kind===type.value&&x.name.toLowerCase().includes(search.value.toLowerCase())).map(x=>el('div',{class:'row two'},el('span',{},el('span',{style:{display:'inline-block',width:'12px',height:'12px',background:'rgb('+x.rgb.join(',')+')',marginRight:'8px'}}),x.name),el('div',{class:'btn-row'},el('button',{class:'btn small',onclick:()=>action(x,false)},'Preview'),el('button',{class:'btn small',onclick:()=>action(x,true)},'Add')))));}type.onchange=render;search.oninput=render;render();return el('div',{},type,search,player,grid,stat);
+ }});}finally{closed=true;player?.pause();}
+}
+export async function motionLibraryDialog({modal,preview}){
+ const list=motionPresets();await modal({title:'100 motion title presets',width:740,body:close=>{
+ const q=el('input',{class:'field',placeholder:'Search motion titles'}),grid=el('div',{class:'templates',style:{maxHeight:'52vh',overflowY:'auto'}});
+ function render(){grid.replaceChildren(...list.filter(p=>p.name.toLowerCase().includes(q.value.toLowerCase())).map(p=>el('button',{class:'tpl',onclick:()=>{if(trackLocked(store.project,'titles'))return toast('Unlock Titles first','error');const t=titleFromPreset(p,preview.time);store.update(pr=>pr.titles.push(t));store.select({track:'titles',id:t.id});close(true);}},el('div',{class:'tpl-art',style:{background:'#151924',color:p.color}},el('b',{},p.name)),el('small',{},p.anim+' · '+p.size.toFixed(1)+'x'))));}q.oninput=render;render();return el('div',{},q,grid);
+ }});
+}
+export async function transitionLibraryDialog({modal}){
+ const clip=store.selected(),index=store.project.film.findIndex(c=>c.id===clip?.id);
+ if(index<1)return toast('Select a Film clip other than the first one.','error');
+ const list=transitionPresets();await modal({title:'100 transition timing presets',width:700,body:close=>{
+ const q=el('input',{class:'field',placeholder:'Find transition or length'}),grid=el('div',{class:'templates',style:{maxHeight:'50vh',overflowY:'auto'}});
+ function render(){grid.replaceChildren(...list.filter(p=>p.name.toLowerCase().includes(q.value.toLowerCase())).map(p=>el('button',{class:'btn small',onclick:()=>{if(!store.update(pr=>{const c=pr.film.find(c=>c.id===clip.id);if(c)c.transition={type:p.type,dur:p.dur};}))return;close(true);}},p.name)));}q.oninput=render;render();return el('div',{},el('p',{class:'hint'},'Ten existing transition effects, ten timing variations each.'),q,grid);
+ }});
 }

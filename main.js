@@ -543,10 +543,11 @@ ipcMain.handle('pick-media', async () => {
   return r.canceled ? [] : r.filePaths;
 });
 let localAi;
-ipcMain.handle('local-ai-run', (ev, action, file) => {
+ipcMain.handle('local-ai-run', async (ev, action, file) => {
   if(!engine)throw Error(engineError);
   localAi ||= createAiRunner({root:path.join(app.getPath('userData'),'ai-media'),script:path.join(ASSETS,'snowcut-ai.py'),ffmpeg:FFMPEG,kindOf});
-  return localAi.run(action,file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local AI processing'});});
+  let model=null;if(action==='upscale'){const pick=await dialog.showOpenDialog(win,{title:'Choose local FSRCNN x2 model',properties:['openFile'],filters:[{name:'TensorFlow model',extensions:['pb']}]});if(pick.canceled)return null;model=pick.filePaths[0];}
+  return localAi.run(action,file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local AI processing'});},model);
 });
 ipcMain.handle('local-ai-cancel', () => localAi?.cancel() || false);
 ipcMain.handle('kind-of', (_e, p) => kindOf(p));
@@ -621,6 +622,16 @@ ipcMain.handle('save-video-recording',async(_e,bytes)=>{
   const out=path.join(dir,'Capture-'+crypto.randomUUID()+'.webm');await fsp.writeFile(out,data);return out;
 });
 ipcMain.handle('asset-catalog',()=>require('./shared/local-assets').catalog());
+ipcMain.handle('visual-catalog',()=>require('./shared/local-visuals').catalog());
+let visualBusy=false;
+ipcMain.handle('visual-generate',async(_e,id)=>{
+  const {catalog,frame}=require('./shared/local-visuals');const item=catalog().find(x=>x.id===id);if(!item)throw Error('Unknown visual asset.');
+  const dir=path.join(app.getPath('userData'),'generated-assets');await fsp.mkdir(dir,{recursive:true});const out=path.join(dir,id+'.webm');if(fs.existsSync(out))return out;
+  if(visualBusy)throw Error('Another visual asset is rendering.');visualBusy=true;const tmp=out+'.'+crypto.randomUUID()+'.webm';
+  try{const w=item.kind==='sticker'?320:640,h=item.kind==='sticker'?180:360,fps=24;const frames=Array.from({length:item.duration*fps},(_,j)=>frame(item,j/fps,w,h));
+    const res=await run(['-hide_banner','-y','-f','rawvideo','-pixel_format','rgba','-video_size',w+'x'+h,'-framerate',String(fps),'-i','pipe:0','-an','-c:v','libvpx-vp9','-pix_fmt',item.kind==='sticker'?'yuva420p':'yuv420p','-auto-alt-ref','0','-b:v','0','-crf','26',tmp],{input:Buffer.concat(frames)});if(res.code!==0)throw Error('Visual rendering failed: '+res.stderr.slice(-600));await fsp.rename(tmp,out);return out;
+  }finally{visualBusy=false;await fsp.rm(tmp,{force:true}).catch(()=>{});}
+});
 ipcMain.handle('asset-generate',async(_e,id)=>{
   const {catalog,wav}=require('./shared/local-assets');const item=catalog().find(x=>x.id===id);if(!item)throw Error('Unknown asset.');
   const dir=path.join(app.getPath('userData'),'generated-assets');await fsp.mkdir(dir,{recursive:true});

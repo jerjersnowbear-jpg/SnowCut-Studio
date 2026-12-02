@@ -22,3 +22,7 @@ Use the same Python environment as SnowCut. Run these after installing the packa
 ```
 
 For air-gapped PCs transfer a compatible Python environment and caches via approved offline media. rembg uses U2NET_HOME or ~/.u2net; Demucs uses the PyTorch hub cache. Missing/corrupt models fail instead of downloading during inference. Application-level network protection is not an OS sandbox.
+
+## Optional local neural upscaling
+
+Install `opencv-contrib-python` in the same optional Python environment (avoid conflicting OpenCV wheel variants) and obtain a compatible FSRCNN x2 TensorFlow `.pb` model from a trusted source. See https://github.com/Saafke/FSRCNN_Tensorflow for model information and licensing. Right-click a video > AI upscale x2 (local model), then choose the local `.pb` file. This performs actual per-frame neural super-resolution, not cloud inference; the first 30 seconds are processed at up to 720p input height and 24 fps. Output is imported as a new video. No model is bundled or downloaded automatically. Verify compatibility before production use.

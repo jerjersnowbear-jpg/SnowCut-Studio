@@ -213,6 +213,12 @@ const PIPER_VOICES = [
   { id: 'en_US-hfc_male-medium', name: 'HFC (US, male, deep)' },
   { id: 'en_GB-alan-medium', name: 'Alan (British, male)' },
   { id: 'en_GB-jenny_dioco-medium', name: 'Jenny (British, female)' },
+  {id:'de_DE-thorsten-medium',name:'Thorsten (German)'},
+  {id:'fr_FR-siwis-medium',name:'Siwis (French)'},
+  {id:'es_ES-sharvard-medium',name:'Sharvard (Spanish)'},
+  {id:'pt_BR-faber-medium',name:'Faber (Brazilian Portuguese)'},
+  {id:'it_IT-riccardo-x_low',name:'Riccardo (Italian)'},
+  {id:'ru_RU-dmitri-medium',name:'Dmitri (Russian)'},
 ];
 function piperVoiceUrl(id) {
   const [code, name, quality] = id.split('-');
@@ -304,7 +310,14 @@ function normalizeSpeech({engine,voice,text,rate=1}){
   return {engine,voice,text,rate:Math.max(0.7,Math.min(1.4,rate))};
 }
 
-async function speak({ engine, voice, text, rate = 1 }, progress = () => {}) {
+async function pitchVoice(file,pitch){
+  const semitones=Math.max(-6,Math.min(6,Number(pitch)||0));if(!semitones)return file;
+  const factor=Math.pow(2,semitones/12),out=file.replace(/\.wav$/i,'-pitch.wav');
+  const r=await runProc(ctx.FFMPEG,['-hide_banner','-y','-i',file,'-af','aresample=48000,asetrate='+Math.round(48000*factor)+',aresample=48000,atempo='+(1/factor).toFixed(6),'-c:a','pcm_s16le',out]);
+  if(r.code!==0||!(await exists(out)))throw Error('Could not apply pitch adjustment.');
+  await fsp.rm(file,{force:true});return out;
+}
+async function speak({ engine, voice, text, rate = 1, pitch=0 }, progress = () => {}) {
   if(ctx?.offlineOnly && engine==='elevenlabs')throw Error('Cloud voices disabled in SnowCut Offline.');
   ({engine,voice,text,rate}=normalizeSpeech({engine,voice,text,rate}));
   const dir = voiceDir();
@@ -338,7 +351,7 @@ async function speak({ engine, voice, text, rate = 1 }, progress = () => {}) {
     const r = await runProc('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1], { timeout: 300000 });
     await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
     if (r.code !== 0 || !(await exists(out))) throw new Error('Windows could not create the voiceover.\n' + r.stderr.slice(-400));
-    return out;
+    return pitchVoice(out,pitch);
   }
   if (engine === 'piper') {
     const { exe, model } = await ensurePiper(voice || PIPER_VOICES[0].id, progress);
@@ -350,7 +363,7 @@ async function speak({ engine, voice, text, rate = 1 }, progress = () => {}) {
       timeout: 600000,
     });
     if (r.code !== 0 || !(await exists(out))) throw new Error('The voice engine failed.\n' + r.stderr.slice(-400));
-    return out;
+    return pitchVoice(out,pitch);
   }
   if (engine === 'elevenlabs') {
     const key = await getSecret('elevenlabs');

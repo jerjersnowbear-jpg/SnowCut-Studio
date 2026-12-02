@@ -1,4 +1,4 @@
-import { store, newProject, filmTiming, projectDuration, trackLocked, localToSrc, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip, makeFilmClip, makeOverlay, clipDur, srcDur } from './store.js';
+import { store, newProject, filmTiming, projectDuration, registerAspect, trackLocked, localToSrc, aDur, ovDur, ASPECTS, frameSize, makeMarker, makeAudioClip, makeFilmClip, makeOverlay, clipDur, srcDur } from './store.js';
 import { Preview } from './preview.js';
 import { Timeline } from './timeline.js';
 import { Library } from './library.js';
@@ -13,7 +13,7 @@ import { shiftKeys } from './keys.js';
 import { syncMic } from './smart.js';
 import { Scopes } from './scopes.js';
 import { StageEditor } from './stageedit.js';
-import {assetsDialog,kineticDialog,captureDialog,tutorialDialog} from './offline-studios.js';
+import {assetsDialog,kineticDialog,captureDialog,tutorialDialog,visualLibraryDialog,motionLibraryDialog,transitionLibraryDialog} from './offline-studios.js';
 import { soundLibrary, recordVoiceover, chaptersDialog, thumbnailMaker, publishDialog, brandKitDialog, applyBrandKit, loadBrandFonts, lastExport } from './v3ui.js';
 
 // Fonts must be ready before any title is drawn.
@@ -903,15 +903,17 @@ function showHelp() {
 let aiRunning=false;
 async function localAiAction(action,m){
   if(aiRunning)return toast('Another local AI job is running.','error');
-  const message=action==='cutout'?'Local AI cutout uses rembg. For video it processes up to the first 30 seconds at 720p. The model must already be installed.':'Local Demucs separates vocals, drums, bass and other instruments. The model must already be installed.';
+  const message=action==='upscale'?'Local FSRCNN x2 neural upscaling needs OpenCV contrib and a compatible model. Processes the first 30 seconds, up to 720p input at 24 fps.':action==='cutout'?'Local AI cutout uses rembg. For video it processes up to the first 30 seconds at 720p. The model must already be installed.':'Local Demucs separates vocals, drums, bass and other instruments. The model must already be installed.';
   if(!window.confirm(message+'\n\nThis uses optional Python packages installed on your PC. Your media is not uploaded. Continue?'))return;
   aiRunning=true;toast('Local AI processing. This may take time on CPU.','ok',6000);
   try{
     const result=await window.snow.localAiRun(action,m.path);
+    if(!result)return;
     const imported=await library.importPaths(result.files);
     if(imported.length!==result.files.length)throw Error('Not all generated media could be imported.');
     for(const item of imported){if(result.alpha){item.alpha=true;item.name=m.name+' (AI cutout)';delete item.proxy;}}
-    if(result.alpha){
+    if(action==='upscale'){imported[0].name=m.name+' (AI upscale)';toast('Upscaled clip added to Media','ok');}
+    else if(result.alpha){
       const cut=makeOverlay(imported[0],preview.time,'full');
       cut.fadeIn=0;cut.fadeOut=0;cut.volume=0;store.update(p=>p.overlay.push(cut));store.select({track:'overlay',id:cut.id});
     }else{
@@ -1025,6 +1027,7 @@ const actions = {
       sound && { label: 'Add as Voice', icon: 'mic', run: () => library.addToAudio(m, 'voice'), disabled: !ready },
       '-',
       { label: 'Show in folder', icon: 'folder', run: () => window.snow.showInFolder(m.path) },
+      ready && m.kind==='video' && {label:'AI upscale x2 (local model)',run:()=>localAiAction('upscale',m)},
       ready && ['image','video'].includes(m.kind) && {label:'AI remove background (local)',run:()=>localAiAction('cutout',m)},
       ready && sound && {label:'AI separate vocals, drums, bass and other (local)',run:()=>localAiAction('stems',m)},
       ready && m.kind==='video' && !m.alpha && {label:'Generate 720p editing proxy',run:()=>library.optimize(m)},
@@ -1070,6 +1073,9 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
     {label:'Install offline models...',icon:'download',run:offlineModelsDialog},
     {label:'Screen & camera recording...',icon:'record',run:()=>captureDialog({modal,library,preview})},
     {label:'Original audio library (300 assets)...',icon:'music',run:()=>assetsDialog({modal,library,preview})},
+    {label:'Animated backgrounds & stickers (200)...',icon:'photo',run:()=>visualLibraryDialog({modal,library,preview})},
+    {label:'Motion titles (100)...',icon:'text',run:()=>motionLibraryDialog({modal,preview})},
+    {label:'Transition presets (100)...',icon:'film',run:()=>transitionLibraryDialog({modal})},
     {label:'Kinetic typography / song lyrics...',icon:'text',run:()=>kineticDialog({modal,preview})},
     {label:'Interactive quick start...',icon:'help',run:()=>tutorialDialog({modal})},
     { label:'Text-to-speech studio',icon:'mic',run:()=>inspector.show('narration') },
@@ -1103,7 +1109,7 @@ function refreshFormat() {
 }
 formatBtn.onclick = (e) => {
   const r = e.currentTarget.getBoundingClientRect();
-  menu(r.left, r.bottom + 6, Object.entries(ASPECTS).map(([id, a]) => ({ label: a.name, icon: id === store.project.aspect ? 'check' : '', run: () => setAspect(id) })));
+  menu(r.left,r.bottom+6,[...Object.entries(ASPECTS).map(([id,a])=>({label:a.name,icon:id===store.project.aspect?'check':'',run:()=>setAspect(id)})),{label:'Custom aspect ratio...',run:async()=>{const field=el('input',{class:'field',value:store.project.aspect,placeholder:'16:10'});const result=await modal({title:'Custom ratio (1:3 to 3:1)',body:field,buttons:[{label:'Cancel',value:null},{label:'Apply',value:true,primary:true}]});if(!result)return;const id=registerAspect(field.value.trim());if(!id)return toast('Enter a valid ratio such as 16:10.','error');await setAspect(id);}}]);
 };
 $('#projectName').after(formatBtn);
 const undoBtn = tb('undo', '', 'Undo (Ctrl+Z)', () => store.undo());

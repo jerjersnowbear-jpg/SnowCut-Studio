@@ -26,9 +26,16 @@ export const ASPECTS = {
   '2:3':{name:'Portrait 2:3',short:'Portrait',w:2,h:3},
 };
 
+export function registerAspect(value){
+  const m=/^(\d{1,3}):(\d{1,3})$/.exec(String(value));if(!m)return null;
+  const w=+m[1],h=+m[2];if(w<1||h<1||w/h>3||h/w>3)return null;
+  const gcd=(a,b)=>b?gcd(b,a%b):a,g=gcd(w,h),id=(w/g)+':'+(h/g);
+  if(!ASPECTS[id])ASPECTS[id]={name:'Custom '+id,short:'Custom',w:w/g,h:h/g};
+  return id;
+}
 /** Output size for an aspect, with the short side = `short` pixels. */
 export function frameSize(aspect, short = 1080) {
-  const a = ASPECTS[aspect] || ASPECTS['16:9'];
+  const a = ASPECTS[aspect] || ASPECTS[registerAspect(aspect)] || ASPECTS['16:9'];
   const even = (v) => 2 * Math.round(v / 2);
   if (a.w >= a.h) return { W: even((short * a.w) / a.h), H: short };
   return { W: short, H: even((short * a.h) / a.w) };
@@ -429,7 +436,7 @@ export function migrate(p) {
   out.captions = Object.assign(newProject().captions, p.captions || {});
   for (const k of [...TRACK_LISTS, 'markers']) if (!Array.isArray(out[k])) out[k] = [];
   if (!out.trackSettings || typeof out.trackSettings !== 'object' || Array.isArray(out.trackSettings)) out.trackSettings = {};
-  if (!ASPECTS[out.aspect]) out.aspect = '16:9';
+  if (!ASPECTS[out.aspect]) out.aspect = registerAspect(out.aspect)||'16:9';
   return out;
 }
 

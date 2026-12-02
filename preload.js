@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('snow', {
   pickExportPath: (name,format) => ipcRenderer.invoke('pick-export-path', name,format),
   saveVideoRecording: bytes=>ipcRenderer.invoke('save-video-recording',bytes),
   assetCatalog:()=>ipcRenderer.invoke('asset-catalog'),
+  visualCatalog:()=>ipcRenderer.invoke('visual-catalog'),
+  visualGenerate:id=>ipcRenderer.invoke('visual-generate',id),
   assetGenerate:id=>ipcRenderer.invoke('asset-generate',id),
   startExport: (job, files) => ipcRenderer.invoke('start-export', job, files),
   cancelExport: () => ipcRenderer.invoke('cancel-export'),

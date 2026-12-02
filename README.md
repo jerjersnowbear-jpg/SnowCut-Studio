@@ -157,3 +157,7 @@ No accounts, API keys, paid tokens or cloud AI. Explicit free model setup is sep
 ## Offline creator tools (3.9)
 
 Menu > Screen & camera recording captures screen, webcam or both with optional microphone (720p, 30 fps, 10 minutes / 256 MB limit; no system audio). Menu > Original audio library generates 200 original synthesized effects and 100 short procedural music cues on demand, no network. Lyrics generates editable word titles from local Whisper Small English or manually supplied source timestamps; recognition on songs is approximate. Export supports MP4, GIF (silent, 12 fps, up to 640 px), MP3, WAV and FLAC. New fixed ratios: 4:3, 21:9, 2:3. Auto edit can inspect scene cuts. Quick start checklist and static teleprompter script field included. These features require Windows UI acceptance testing. See PARITY.md for remaining work.
+
+## Creator packs (4.0)
+
+200 animated visual recipes (100 backgrounds and 100 transparent stickers), 100 motion title presets, 100 transition timing variants (10 underlying effects), custom aspect ratios, six additional multilingual Piper models, local pitch shifting and pronunciation replacements, scrolling teleprompter, confirmation for silence removal and optional local FSRCNN x2 neural upscaling. Visual designs are procedurally generated, not stock animation footage. See LOCAL-AI.md for optional model preparation. Windows UI and model inference still require testing.
