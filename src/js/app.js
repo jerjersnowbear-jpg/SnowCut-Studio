@@ -13,6 +13,7 @@ import { shiftKeys } from './keys.js';
 import { syncMic } from './smart.js';
 import { Scopes } from './scopes.js';
 import { StageEditor } from './stageedit.js';
+import {assetsDialog,kineticDialog,captureDialog,tutorialDialog} from './offline-studios.js';
 import { soundLibrary, recordVoiceover, chaptersDialog, thumbnailMaker, publishDialog, brandKitDialog, applyBrandKit, loadBrandFonts, lastExport } from './v3ui.js';
 
 // Fonts must be ready before any title is drawn.
@@ -1067,6 +1068,10 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
     { label: 'New project', icon: 'newdoc', run: newProjectAction },
     { label: 'New from template...', icon: 'sparkle', run: templateDialog },
     {label:'Install offline models...',icon:'download',run:offlineModelsDialog},
+    {label:'Screen & camera recording...',icon:'record',run:()=>captureDialog({modal,library,preview})},
+    {label:'Original audio library (300 assets)...',icon:'music',run:()=>assetsDialog({modal,library,preview})},
+    {label:'Kinetic typography / song lyrics...',icon:'text',run:()=>kineticDialog({modal,preview})},
+    {label:'Interactive quick start...',icon:'help',run:()=>tutorialDialog({modal})},
     { label:'Text-to-speech studio',icon:'mic',run:()=>inspector.show('narration') },
     { label: 'Open...', icon: 'open', key: 'Ctrl+O', run: () => openProject() },
     '-',
@@ -1103,7 +1108,7 @@ formatBtn.onclick = (e) => {
 $('#projectName').after(formatBtn);
 const undoBtn = tb('undo', '', 'Undo (Ctrl+Z)', () => store.undo());
 const redoBtn = tb('redo', '', 'Redo (Ctrl+Y)', () => store.redo());
-$('#editButtons').append(undoBtn, redoBtn, tb('help', '', 'Help and shortcuts', showHelp));
+$('#editButtons').append(undoBtn, redoBtn, tb('record','Record','Screen or webcam recording',()=>captureDialog({modal,library,preview})),tb('text','Lyrics','Kinetic typography',()=>kineticDialog({modal,preview})),tb('help', '', 'Help and shortcuts', showHelp));
 $('#exportBtn').innerHTML = `${icon('export', 17)}<span>Export</span>`;
 $('#exportBtn').before(el('button', { class: 'btn ghost', id: 'publishBtn', title: 'Prepare local delivery files', html: `${icon('upload', 17)}<span>Delivery</span>`, onclick: () => actions.publish() }));
 $('#exportBtn').onclick = () => exporter.open();

@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, protocol, ipcMain, dialog, shell, Menu, net, safeStorage, session, clipboard } = require('electron');
+const { app, BrowserWindow, protocol, ipcMain, dialog, shell, Menu, net, safeStorage, session, clipboard, desktopCapturer } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -340,7 +340,7 @@ async function startExport(sender, job, files) {
   if (currentExport) throw new Error('An export is already running.');
   const workDir = await prepareWork(files);
   try {
-    const encoder = job.output?.encoderPreference === 'auto' ? chooseHardwareEncoder() : null;
+    const encoder = job.output?.encoderPreference === 'auto' && (!job.output.format||job.output.format==='mp4') ? chooseHardwareEncoder() : null;
     const started = Date.now();
     let plan;
     const render = async chosen => {
@@ -484,8 +484,17 @@ if (!gotLock) {
     services.init({app,net:{fetch:denyNetwork},safeStorage,FFMPEG,ASSETS,offlineOnly:true,modelFetch:(url,opts)=>{if(!modelSetupActive||!modelSource(url))throw Error('Model download not authorized.');return setupSession.fetch(url,{...opts,credentials:'omit'});}});
     services2.init({app,net:{fetch:denyNetwork},safeStorage,FFMPEG,ASSETS,offlineOnly:true,fetch:denyNetwork,openExternal:denyNetwork});
     // Microphone for recording voiceovers (asked only when you press Record).
-    session.defaultSession.setPermissionRequestHandler((_wc, perm, cb, details) => cb(perm === 'media' && !(details?.mediaTypes || []).includes('video')));
-    session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media');
+    session.defaultSession.setPermissionRequestHandler((wc,perm,cb)=>cb(wc===win?.webContents && perm==='media'));
+    session.defaultSession.setPermissionCheckHandler((wc,perm)=>wc===win?.webContents&&perm==='media');
+    session.defaultSession.setDisplayMediaRequestHandler(async (req,cb)=>{
+      try{
+        if(!win||req.frame!==win.webContents.mainFrame)return cb({});
+        const sources=(await desktopCapturer.getSources({types:['screen','window'],thumbnailSize:{width:0,height:0}})).slice(0,20);
+        if(!sources.length)return cb({});
+        const picked=await dialog.showMessageBox(win,{type:'question',title:'Choose recording source',message:'Select a screen or window to record locally.',buttons:['Cancel',...sources.map(x=>x.name.slice(0,100))],cancelId:0,defaultId:0});
+        const source=sources[picked.response-1];cb(source?{video:source}:{});
+      }catch{cb({});}
+    });
     protocol.handle(SCHEME, handleProtocol);
     if (process.argv.includes('--media-smoke-test')) {
       (async () => {
@@ -606,11 +615,23 @@ ipcMain.handle('read-lut', async (_e, p) => {
     return null;
   }
 });
-ipcMain.handle('pick-export-path', async (_e, name) => {
+ipcMain.handle('save-video-recording',async(_e,bytes)=>{
+  const data=Buffer.from(bytes);if(!data.length||data.length>256*1024*1024)throw Error('Recording is empty or exceeds 256 MB.');
+  const dir=path.join(app.getPath('videos'),'SnowCut','Recordings');await fsp.mkdir(dir,{recursive:true});
+  const out=path.join(dir,'Capture-'+crypto.randomUUID()+'.webm');await fsp.writeFile(out,data);return out;
+});
+ipcMain.handle('asset-catalog',()=>require('./shared/local-assets').catalog());
+ipcMain.handle('asset-generate',async(_e,id)=>{
+  const {catalog,wav}=require('./shared/local-assets');const item=catalog().find(x=>x.id===id);if(!item)throw Error('Unknown asset.');
+  const dir=path.join(app.getPath('userData'),'generated-assets');await fsp.mkdir(dir,{recursive:true});
+  const out=path.join(dir,id+'.wav');if(!fs.existsSync(out)){const data=wav(item);const tmp=out+'.'+crypto.randomUUID()+'.part';await fsp.writeFile(tmp,data);await fsp.rename(tmp,out).catch(async err=>{await fsp.rm(tmp,{force:true});if(!fs.existsSync(out))throw err;});}return out;
+});
+ipcMain.handle('pick-export-path', async (_e, name, format='mp4') => {
+  if(!['mp4','gif','mp3','wav','flac'].includes(format))throw Error('Unsupported format.');
   const r = await dialog.showSaveDialog(win, {
     title: 'Export film',
-    defaultPath: path.join(app.getPath('videos'), (name || 'My Film').replace(/[\\/:*?"<>|]/g, '') + '.mp4'),
-    filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
+    defaultPath: path.join(app.getPath('videos'), (name || 'My Film').replace(/[\\/:*?"<>|]/g, '') + '.'+format),
+    filters: [{ name: format.toUpperCase(), extensions: [format] }],
   });
   return r.canceled ? null : r.filePath;
 });

@@ -21,6 +21,9 @@ export const ASPECTS = {
   '9:16': { name: 'Vertical 9:16 (Shorts, Reels, TikTok)', short: 'Vertical', w: 9, h: 16 },
   '1:1': { name: 'Square 1:1', short: 'Square', w: 1, h: 1 },
   '4:5': { name: 'Portrait 4:5 (Instagram feed)', short: 'Portrait', w: 4, h: 5 },
+  '4:3': {name:'Classic 4:3',short:'Classic',w:4,h:3},
+  '21:9':{name:'Ultrawide 21:9',short:'Ultrawide',w:21,h:9},
+  '2:3':{name:'Portrait 2:3',short:'Portrait',w:2,h:3},
 };
 
 /** Output size for an aspect, with the short side = `short` pixels. */

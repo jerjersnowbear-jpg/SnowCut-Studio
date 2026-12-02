@@ -328,6 +328,7 @@ export class ExportDialog {
     this.short = Number(localStorage.getItem('snowcut.short') || 1080);
     this.quality = localStorage.getItem('snowcut.quality') || 'high';
     this.running = false;
+    this.format='mp4';
     this.extra = new Set(JSON.parse(localStorage.getItem('snowcut.extraShapes') || '[]'));
     window.snow.onExportProgress((d) => this.onProgress(d));
   }
@@ -446,6 +447,8 @@ export class ExportDialog {
               localStorage.setItem('snowcut.quality', id);
             })
           : null,
+        el('div',{class:'label'},'Output format'),
+        this.choice([{id:'mp4',name:'MP4',sub:'Video'},{id:'gif',name:'GIF',sub:'Animated, silent'},{id:'mp3',name:'MP3',sub:'Audio'},{id:'wav',name:'WAV',sub:'PCM audio'},{id:'flac',name:'FLAC',sub:'Lossless audio'}],this.format,id=>{this.format=id;}),
         el('div',{class:'label'},'Encoding engine'),
         this.choice([{id:'cpu',name:'CPU / software',sub:'Reliable H.264'},{id:'auto',name:'Auto hardware',sub:'Test GPU encoder; retry on CPU if needed'}],localStorage.getItem('snowcut.encoder')||'cpu',id=>localStorage.setItem('snowcut.encoder',id)),
         this.extraShapes(pr),
@@ -486,12 +489,13 @@ export class ExportDialog {
   async start() {
     const { pr, W, H, quality } = this.settings();
     const suffix = pr.id === 'custom' || pr.id === 'youtube' ? '' : ` (${pr.name.split(' ')[0]})`;
-    const outPath = await window.snow.pickExportPath(`${store.project.name}${suffix}`);
+    const format=this.format;
+    const outPath = await window.snow.pickExportPath(`${store.project.name}${suffix}`,format);
     if (!outPath) return;
     const main = pr.aspect || store.project.aspect;
     const queue = [{ name: pr.name, W, H, quality, aspect: null, outPath }];
     for (const o of SHAPES) {
-      if (o.aspect === main || !this.extra.has(o.aspect)) continue;
+      if (format!=='mp4'||o.aspect === main || !this.extra.has(o.aspect)) continue;
       const f = frameSize(o.aspect, 1080);
       queue.push({ name: o.name, W: f.W, H: f.H, quality: 'high', aspect: o.aspect, outPath: outPath.replace(/\.mp4$/i, '') + ` (${o.file}).mp4` });
     }
@@ -520,10 +524,11 @@ export class ExportDialog {
         if (q.aspect) await this.actions.reframeFor?.(q.aspect);
         const built = await buildJob({ W: q.W, H: q.H, quality: q.quality, outPath: q.outPath, aspect: q.aspect, customLut: this.preview.customLut, customLutPath: this.preview.customLutPath });
         this.eta.textContent = 'Starting...';
+        built.job.output.format=format;
         res = await window.snow.startExport(built.job, built.files);
         if (!res.ok) break;
         done.push(res.path);
-        await this.writeCaptionFiles(res.path);
+        if(format==='mp4')await this.writeCaptionFiles(res.path);
         if (this.cancelled) break;
       }
     } catch (e) {

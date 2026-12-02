@@ -544,7 +544,11 @@ export function renderSmart(insp) {
         if (!mm?.beats) throw new Error('Add music with a clear beat to the Music track first.');
         if (!visuals.length) throw new Error('Import some videos or photos first.');
         const beats = insp.actions.beatTimes();
-        const clips = autoEditPlan({ beats, sources: visuals, every: sm.every, length: sm.length });
+        const shots={};
+        for(const m of visuals.filter(x=>x.kind==='video').slice(0,30)){
+          try{const cuts=await window.snow.detectScenes(m.path,{threshold:.3});const edges=[0,...cuts.filter(x=>Number.isFinite(x)&&x>0&&x<m.duration),m.duration].sort((a,b)=>a-b);shots[m.id]=edges.slice(0,-1).map((a,j)=>({a,b:edges[j+1]}));}catch{}
+        }
+        const clips = autoEditPlan({ beats, sources: visuals, every: sm.every, length: sm.length,shots });
         if (!clips.length) throw new Error('The song is too short for that.');
         store.update((pp) => {
           pp.film = clips;

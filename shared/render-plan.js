@@ -641,6 +641,18 @@ function buildPlan(job) {
     return { args, filter: graph.join(';\n'), total: T };
   }
   const out = job.output || {};
+  if(['mp3','wav','flac'].includes(out.format)){
+    graph.push('[vout]nullsink');
+    const codec={mp3:'libmp3lame',wav:'pcm_s16le',flac:'flac'}[out.format];
+    args.push('-filter_complex_script','graph.txt','-map','[aout]','-t',n(T),'-c:a',codec,'-ar','48000','-ac','2',...(out.format==='mp3'?['-b:a','320k']:[]),'-progress','pipe:1','-nostats',out.path);
+    return {args,filter:graph.join(';\n'),total:T};
+  }
+  if(out.format==='gif'){
+    graph.push('[aout]anullsink');
+    graph.push('[vout]fps=12,scale=640:640:force_original_aspect_ratio=decrease:flags=lanczos,split[g1][g2];[g1]palettegen=max_colors=128[pal];[g2][pal]paletteuse=dither=bayer[gifout]');
+    args.push('-filter_complex_script','graph.txt','-map','[gifout]','-t',n(T),'-loop','0','-progress','pipe:1','-nostats',out.path);
+    return {args,filter:graph.join(';\n'),total:T};
+  }
   args.push(
     '-filter_complex_script', 'graph.txt',
     '-map', '[vout]',

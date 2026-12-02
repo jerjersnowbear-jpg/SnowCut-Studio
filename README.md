@@ -153,3 +153,7 @@ Use the Voiceover tab or menu > Text-to-speech studio. Seven built-in Piper voic
 ## Offline edition (3.8)
 
 No accounts, API keys, paid tokens or cloud AI. Explicit free model setup is separate from inference. See [OFFLINE.md](OFFLINE.md) and [LOCAL-AI.md](LOCAL-AI.md). Standard installer does not bundle all weights.
+
+## Offline creator tools (3.9)
+
+Menu > Screen & camera recording captures screen, webcam or both with optional microphone (720p, 30 fps, 10 minutes / 256 MB limit; no system audio). Menu > Original audio library generates 200 original synthesized effects and 100 short procedural music cues on demand, no network. Lyrics generates editable word titles from local Whisper Small English or manually supplied source timestamps; recognition on songs is approximate. Export supports MP4, GIF (silent, 12 fps, up to 640 px), MP3, WAV and FLAC. New fixed ratios: 4:3, 21:9, 2:3. Auto edit can inspect scene cuts. Quick start checklist and static teleprompter script field included. These features require Windows UI acceptance testing. See PARITY.md for remaining work.
