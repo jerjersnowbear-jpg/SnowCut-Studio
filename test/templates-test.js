@@ -1,0 +1,33 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const dir=path.join(__dirname,'../src/js');
+const read=name=>fs.readFileSync(path.join(dir,name),'utf8');
+const strip=code=>code.replace(/^import .*?;\s*$/gm,'').replace(/^export\s+(?=(const|function|async|class|let|var))/gm,'');
+let uidN=0;
+const S=new Function('uid','toast',strip(read('store.js'))+'\nreturn {newProject,makeSlot,makeTitleCard,makeTitle,makeMarker,filmTiming,projectDuration,ASPECTS,TRANSITIONS,MOTIONS,TITLE_ANIMS};')(()=>String(++uidN),()=>{});
+const T=new Function(...Object.keys(S),strip(read('templates.js'))+'\nreturn {TEMPLATES,TEMPLATE_CATEGORIES,templateMeta};')(...Object.values(S));
+assert.equal(T.TEMPLATES.length,52);
+assert.equal(new Set(T.TEMPLATES.map(t=>t.id)).size,52);
+const fresh=T.TEMPLATES.filter(t=>t.id.startsWith('pack-'));
+assert.equal(fresh.length,48);
+assert.equal(new Set(fresh.map(t=>t.category)).size,8);
+assert.equal(new Set(fresh.map(t=>t.aspect)).size,4);
+const signatures=new Set();
+for(const t of fresh){
+ const p=t.build(),m=T.templateMeta(t),q=t.build(),timing=S.filmTiming(p.film);
+ assert.equal(p.aspect,t.aspect);assert.ok(S.ASPECTS[p.aspect]);
+ assert.ok(m.slots>=5);assert.ok(m.duration>10&&m.duration<90);
+ assert.equal(p.film[0].kind,'title');assert.equal(p.film.at(-1).kind,'title');
+ assert.ok(p.film.every(c=>c.dur>0&&S.TRANSITIONS.some(x=>x.id===c.transition.type)));
+ assert.ok(p.film.filter(c=>c.kind==='slot').every(c=>!c.mediaId&&S.MOTIONS.some(x=>x.id===c.motion.type)));
+ assert.ok(p.titles.every(x=>x.start>=0&&x.start+x.dur<=timing.total&&S.TITLE_ANIMS.some(y=>y.id===x.anim)));
+ assert.ok(p.markers.every(x=>x.t>=0&&x.t<=timing.total));
+ assert.equal(p.markers.length,p.film.length);
+ assert.ok(p.film[0].id!==q.film[0].id);
+ assert.equal(p.overlay.length+p.music.length+p.voice.length,0);
+ signatures.add(JSON.stringify([m.shots,p.film.map(c=>c.dur),p.film.map(c=>c.transition.type),p.look.preset]));
+}
+assert.equal(signatures.size,48);
+console.log('52 project templates; 48 distinct new shot plans; 8 categories; all 4 aspect ratios; timing and fresh IDs verified.');

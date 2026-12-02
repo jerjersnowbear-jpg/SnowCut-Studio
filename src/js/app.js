@@ -4,7 +4,7 @@ import { Timeline } from './timeline.js';
 import { Library } from './library.js';
 import { Inspector } from './inspector.js';
 import { ExportDialog } from './exporter.js';
-import { TEMPLATES } from './templates.js';
+import { TEMPLATES, TEMPLATE_CATEGORIES, templateMeta } from './templates.js';
 import { autoReframe } from './reframe.js';
 import { matchColor } from './looks.js';
 import { toSrt } from './captions.js';
@@ -738,23 +738,42 @@ async function newProjectAction() {
 }
 
 async function templateDialog() {
-  if (!(await confirmDiscard())) return;
-  const pick = await modal({
-    title: 'Start from a template',
-    width: 760,
-    body: (close) =>
-      el(
-        'div',
-        { class: 'templates' },
-        ...TEMPLATES.map((t) => el('button', { class: 'tpl', onclick: () => close(t.id) }, el('div', { class: `tpl-art tpl-${t.id}` }, el('span', {}, ASPECTS[t.aspect].short)), el('b', {}, t.name), el('small', {}, t.desc))),
-        el('button', { class: 'tpl', onclick: () => close('blank') }, el('div', { class: 'tpl-art tpl-blank' }, el('span', {}, 'Any')), el('b', {}, 'Blank project'), el('small', {}, 'Start from nothing.'))
-      ),
+  const catalog=TEMPLATES.map(t=>({t,meta:templateMeta(t)}));
+  const pick=await modal({
+    title:'Template library · '+TEMPLATES.length+' projects',
+    width:1000,
+    body:(close)=>{
+      const search=el('input',{class:'field',type:'search',placeholder:'Search templates, shots or styles…','aria-label':'Search templates'});
+      const cat=el('select',{class:'field','aria-label':'Template category'},...['All categories',...TEMPLATE_CATEGORIES].map(x=>el('option',{value:x},x)));
+      const aspect=el('select',{class:'field','aria-label':'Aspect ratio'},...['All formats',...Object.keys(ASPECTS)].map(x=>el('option',{value:x},x)));
+      const count=el('p',{class:'hint',role:'status'});
+      const cards=el('div',{class:'templates tpl-catalog'});
+      function refresh(){
+        const q=search.value.trim().toLowerCase();
+        const results=catalog.filter(({t,meta})=>(cat.value==='All categories'||(t.category||'Originals')===cat.value)&&(aspect.value==='All formats'||t.aspect===aspect.value)&&(!q||[t.name,t.desc,t.category||'Originals',meta.look,...meta.shots].join(' ').toLowerCase().includes(q)));
+        count.textContent=results.length+' of '+catalog.length+' project templates. Your own media fills the labeled slots.';
+        cards.replaceChildren(...results.map(({t,meta})=>{
+          const art=el('div',{class:'tpl-art tpl-'+t.id,style:t.colors?{background:'linear-gradient(135deg,'+t.colors.join(',')+')'}:{}},
+            el('strong',{class:'tpl-headline'},t.headline||t.name),
+            el('span',{},t.aspect+' · '+Math.round(meta.duration)+'s'));
+          const strip=el('div',{class:'tpl-strip','aria-hidden':'true'},...meta.segments.map(seg=>el('i',{class:seg.kind==='title'?'title':'slot',style:{flex:String(seg.dur)}})));
+          return el('button',{class:'tpl',title:t.desc,onclick:()=>close(t.id)},art,strip,el('b',{},t.name),el('small',{class:'tpl-meta'},(t.category||'Originals')+' · '+meta.slots+' media slots'),el('small',{},t.desc));
+        }));
+        if(!results.length)cards.append(el('p',{class:'hint'},'No matching templates. Try another search or filter.'));
+      }
+      search.addEventListener('input',refresh);cat.addEventListener('change',refresh);aspect.addEventListener('change',refresh);
+      refresh();
+      return el('div',{class:'tpl-browser'},el('div',{class:'tpl-filters'},search,cat,aspect),count,cards,
+        el('button',{class:'btn',onclick:()=>close('blank')},'Blank project'));
+    }
   });
-  if (!pick) return;
-  if (pick === 'blank') return startFresh(newProject());
-  const t = TEMPLATES.find((x) => x.id === pick);
+  if(!pick)return;
+  if(!(await confirmDiscard()))return;
+  if(pick==='blank')return startFresh(newProject());
+  const t=TEMPLATES.find(x=>x.id===pick);
+  if(!t)return;
   await startFresh(t.build());
-  toast('Drop your clips onto the dashed slots, then change the text on the title cards.', 'ok', 6000);
+  toast('Drop your clips onto the dashed slots, then edit the titles and add your music.', 'ok',6000);
 }
 
 async function collectProject() {

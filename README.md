@@ -141,3 +141,7 @@ Fonts (Inter, Cinzel, Bebas Neue, Playfair Display) are under the SIL Open Font 
 ## Optional local AI
 
 See [LOCAL-AI.md](LOCAL-AI.md) for setup, limits, and upstream model documentation. Export also offers opt-in hardware encoding with an actual encoder smoke check and software fallback.
+
+## Project template library
+
+SnowCut 3.6 includes 52 project templates, with 48 new originals across eight categories. Browse by category, aspect ratio or search. See [TEMPLATE-CATALOG.md](TEMPLATE-CATALOG.md) for the full catalog. Replace placeholder media with your own files.
