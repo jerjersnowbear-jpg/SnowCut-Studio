@@ -165,3 +165,7 @@ Menu > Screen & camera recording captures screen, webcam or both with optional m
 ## Professional interface (4.1)
 
 Eight task-focused workspace presets with contextual tool shortcuts, adjustable side panels, preview focus mode, three appearance themes, searchable commands, seven customizable shortcuts, searchable media grid/list, redesigned timeline and live audio mixing console. Panel and theme settings are local. The workspace presets reuse the existing editing engine; they do not detach panels into separate windows. Windows visual acceptance testing remains required.
+
+## Crop, canvas positioning and media replacement
+
+Select an image or video and open Clip > Crop & position. For photos, drag a rectangle over the original thumbnail, or adjust crop edges. Click Move on preview and drag the picture; the Framing zoom can shrink it below 100%. Reset crop and position independently. Drop a photo or sufficiently long video directly onto an existing film or overlay clip to replace the source while keeping its duration, position, crop and visual settings. Shift-drop inserts instead; Alt-drop still adds a layer. Replacement resets source trim and speed to avoid carrying invalid source timing into the new media. Locked tracks cannot be replaced or edited. Existing template slot behavior is unchanged.
