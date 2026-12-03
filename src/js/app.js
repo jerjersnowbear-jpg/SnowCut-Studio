@@ -938,6 +938,7 @@ const actions = {
   deleteSelected,
   duplicate,
   importFiles: (files, target) => library.importFiles(files, target),
+  pickReplacement: (track,id) => library.pick({track,replace:id}),
   pickInto: (track) => library.pick({ track, time: track === 'music' && !store.project.music.length ? 0 : preview.time }),
   openProject,
   showInspector: (tab) => inspector && inspector.tab !== tab && store.selection && inspector.show(tab),

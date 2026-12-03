@@ -5,6 +5,7 @@ import { TITLE_STYLES, TITLE_COLORS, CARD_COLORS, drawTitle, drawTitleCard } fro
 import { groupWords, captionsToTitles, toSrt } from './captions.js';
 import { captionJob } from './exporter.js';
 import { el, icon, fmtTime, clamp, debounce, toast, mediaUrl } from './util.js';
+import { normalizeCrop } from './visual-edit.js';
 import { renderSmart, filmClipExtras, voicePresetRow, overlayExtras, renderBlur, captionsExtras, titleFontRow, audioExtras } from './inspector3.js';
 
 const TABS = [
@@ -766,6 +767,37 @@ export class Inspector {
     return [textSec,...(src.style==='credits'?[]:[position]),...(src.style==='custom'?[typography]:[]),sec('Style',styles)];
   }
 
+  visualTools(item,track) {
+    const get=p=>p[track].find(x=>x.id===item.id);
+    const media=store.mediaById(item.mediaId);
+    const crop=normalizeCrop(item.crop);
+    const section=sec('Crop & position',
+      el('div',{class:'btn-row'},el('button',{class:'btn small primary',onclick:()=>this.preview.startImageMove(track,item.id)},'Move on preview'),
+        el('button',{class:'btn small',onclick:()=>{store.update(p=>{const c=get(p);if(!c)return;if(track==='overlay'&&c.mode==='pip')c.pip={...c.pip,x:.34,y:.34};else c.frame={x:.5,y:.5,zoom:1};});this.render();}},'Reset position')),
+      el('div',{class:'btn-row'},el('button',{class:'btn small',onclick:()=>this.actions.pickReplacement?.(track,item.id)},'Replace media…'),
+        el('button',{class:'btn small',onclick:()=>{store.update(p=>{const c=get(p);if(c)delete c.crop;});this.render();}},'Reset crop')),
+      hint('Drag on the preview to position the selected media. Zoom out in Framing to make it smaller. Drop another image on this timeline clip to replace it; hold Shift to insert instead.'));
+    let paintCrop=()=>{};
+    if(item.kind==='image'&&media?.path) {
+      const image=el('img',{src:mediaUrl(media.path),alt:'Original image for crop',draggable:'false',style:{display:'block',width:'100%',height:'auto',pointerEvents:'none'}});
+      const box=el('div',{style:{position:'absolute',border:'2px solid #55d6be',boxShadow:'0 0 0 999px rgba(0,0,0,.55)',pointerEvents:'none'}});
+      const area=el('div',{title:'Drag a rectangle to crop the original image',style:{position:'relative',overflow:'hidden',cursor:'crosshair',touchAction:'none',userSelect:'none'}},image,box);
+      const paint=q=>{box.style.left=(q.left*100)+'%';box.style.top=(q.top*100)+'%';box.style.width=((1-q.left-q.right)*100)+'%';box.style.height=((1-q.top-q.bottom)*100)+'%';};
+      paintCrop=paint;paint(crop);
+      let start=null;
+      const point=e=>{const r=area.getBoundingClientRect();return [clamp((e.clientX-r.left)/Math.max(1,r.width),0,1),clamp((e.clientY-r.top)/Math.max(1,r.height),0,1)];};
+      const selection=e=>{const [x,y]=point(e);return {left:Math.min(x,start[0]),top:Math.min(y,start[1]),right:1-Math.max(x,start[0]),bottom:1-Math.max(y,start[1])};};
+      area.addEventListener('pointerdown',e=>{if(e.button!==0||!image.complete||!image.naturalWidth)return;e.preventDefault();start=point(e);area.setPointerCapture(e.pointerId);});
+      area.addEventListener('pointermove',e=>{if(start)paint(selection(e));});
+      area.addEventListener('pointerup',e=>{if(!start)return;const q=selection(e);start=null;if(1-q.left-q.right<.1||1-q.top-q.bottom<.1){paint(crop);return;}store.update(p=>{const c=get(p);if(c)c.crop=normalizeCrop(q);});this.render();});
+      area.addEventListener('pointercancel',()=>{start=null;paint(crop);});
+      section.append(hint('Drag a rectangle over the original photo to keep that area.'),area);
+    }
+    const edge=(k,opposite)=>slider({label:'Crop '+k,min:0,max:Math.max(.001,.9-crop[opposite]),value:crop[k],fmt:pct,def:0,onInput:v=>{upd(p=>{const c=get(p);if(!c)return;const q=normalizeCrop(c.crop);q[k]=Math.min(v,.9-q[opposite]);c.crop=normalizeCrop(q);paintCrop(c.crop);},'crop-'+item.id+'-'+k);}});
+    section.append(edge('left','right'),edge('right','left'),edge('top','bottom'),edge('bottom','top'));
+    return section;
+  }
+
   renderSelected() {
     const sel = store.selection;
     const item = store.selected();
@@ -899,8 +931,9 @@ export class Inspector {
     this.body.append(timing);
 
     if (item.kind !== 'title') {
+      this.body.append(this.visualTools(item,'film'));
       const fr = { x: 0.5, y: 0.5, zoom: 1, ...(item.frame || {}) };
-      const setFrame = (k) => (v) => upd((pp) => (get(pp).frame = { ...fr, ...(get(pp).frame || {}), [k]: v }), `frame-${k}`);
+      const setFrame = (k) => (v) => upd(pp=>{const c=get(pp);c.frame={...fr,...c.frame,[k]:v};if(k==='x')delete c.frame.freeX;if(k==='y')delete c.frame.freeY;}, `frame-${k}`);
       const auto = el('button', {
         class: 'btn small',
         html: `${icon('wand', 14)} Auto reframe`,
@@ -922,7 +955,7 @@ export class Inspector {
           }),
           slider({ label: 'Position X', min: 0, max: 1, value: fr.x, fmt: pct, def: 0.5, onInput: setFrame('x') }),
           slider({ label: 'Position Y', min: 0, max: 1, value: fr.y, fmt: pct, def: 0.5, onInput: setFrame('y') }),
-          slider({ label: 'Zoom', min: 1, max: 3, value: fr.zoom, fmt: pct, def: 1, onInput: setFrame('zoom') }),
+          slider({ label: 'Zoom', min: 0.2, max: 3, value: fr.zoom, fmt: pct, def: 1, onInput: setFrame('zoom') }),
           el('div', { class: 'btn-row' }, auto),
           hint('Auto reframe finds the subject (people, faces, detail) and slides the crop to it. Great when turning widescreen footage into a vertical Short.')
         )
@@ -996,6 +1029,7 @@ export class Inspector {
         hint(o.mode === 'pip' ? 'A smaller window on top of your film, like a reaction or a second angle.' : 'Covers the film for a moment while its sound keeps playing. Perfect for cutaways over an interview.')
       )
     );
+    this.body.append(this.visualTools(o,'overlay'));
     this.body.append(sec('Layer order',
       hint('Front layers cover back layers. Use picture-in-picture or opacity to see multiple clips.'),
       el('div',{class:'btn-row'},
@@ -1022,14 +1056,14 @@ export class Inspector {
       );
     } else {
       const fr = { x: 0.5, y: 0.5, zoom: 1, ...(o.frame || {}) };
-      const setFrame = (k) => (v) => upd((pp) => (get(pp).frame = { ...fr, ...(get(pp).frame || {}), [k]: v }), `oframe-${k}`);
+      const setFrame = (k) => (v) => upd(pp=>{const c=get(pp);c.frame={...fr,...c.frame,[k]:v};if(k==='x')delete c.frame.freeX;if(k==='y')delete c.frame.freeY;}, `oframe-${k}`);
       this.body.append(
         sec(
           'Framing',
           seg([['fill', 'Fill frame'], ['fit', 'Whole picture']], o.fit || 'fill', (id) => upd((pp) => (get(pp).fit = id), 'ofit')),
           slider({ label: 'Position X', min: 0, max: 1, value: fr.x, fmt: pct, def: 0.5, onInput: setFrame('x') }),
           slider({ label: 'Position Y', min: 0, max: 1, value: fr.y, fmt: pct, def: 0.5, onInput: setFrame('y') }),
-          slider({ label: 'Zoom', min: 1, max: 3, value: fr.zoom, fmt: pct, def: 1, onInput: setFrame('zoom') })
+          slider({ label: 'Zoom', min: 0.2, max: 3, value: fr.zoom, fmt: pct, def: 1, onInput: setFrame('zoom') })
         )
       );
     }

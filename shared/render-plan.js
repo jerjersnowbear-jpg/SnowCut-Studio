@@ -149,13 +149,22 @@ function fxChain(stages) {
  * Frame a source inside W x H. Returns a filter chain (input already
  * scaled/converted) for fill, fit and blur modes with reframe position/zoom.
  */
+function sourceCrop(c) {
+  const w=c.srcW|0,h=c.srcH|0;
+  if(!c.crop||w<1||h<1)return {w,h,filter:''};
+  const clamp=v=>Math.max(0,Math.min(1,Number(v)||0));
+  const l=Math.min(.9,clamp(c.crop.left)),t=Math.min(.9,clamp(c.crop.top));
+  const r=Math.min(.9-l,clamp(c.crop.right)),b=Math.min(.9-t,clamp(c.crop.bottom));
+  const x=Math.min(w-1,Math.round(l*w)),y=Math.min(h-1,Math.round(t*h));
+  const cw=Math.max(1,w-x-Math.round(r*w)),ch=Math.max(1,h-y-Math.round(b*h));
+  return {w:cw,h:ch,filter:x||y||cw!==w||ch!==h?'crop='+cw+':'+ch+':'+x+':'+y+':exact=1,':''};
+}
 function framingChain(c, W, H, id, pf = 'rgb24') {
   const fit = c.fit || 'fill';
   const fx = Number.isFinite(c.frame?.x) ? c.frame.x : 0.5;
   const fy = Number.isFinite(c.frame?.y) ? c.frame.y : 0.5;
   const zoom = Math.max(0.2, Number(c.frame?.zoom) || 1);
-  const w = c.srcW | 0;
-  const h = c.srcH | 0;
+  const {w,h,filter} = sourceCrop(c);
   if (!w || !h) {
     // Unknown source size: classic centered framing.
     return fit === 'fill'
@@ -165,13 +174,14 @@ function framingChain(c, W, H, id, pf = 'rgb24') {
   const s = (fit === 'fill' ? Math.max(W / w, H / h) : Math.min(W / w, H / h)) * zoom;
   const sw = even(w * s);
   const sh = even(h * s);
-  const px = Math.round((W - sw) * fx);
-  const py = Math.round((H - sh) * fy);
+  const pos=(free,fallback,scaled,output)=>Math.round(Number.isFinite(free)?Math.max(1-scaled,Math.min(output-1,free*output)):fallback);
+  const px=pos(c.frame?.freeX,(W-sw)*fx,sw,W);
+  const py=pos(c.frame?.freeY,(H-sh)*fy,sh,H);
   if (fit === 'blur') {
     const bw = even(W / 6);
     const bh = even(H / 6);
     return (
-      `split=2[fg${id}][bgs${id}];` +
+      `${filter}split=2[fg${id}][bgs${id}];` +
       `[bgs${id}]scale=${bw}:${bh}:force_original_aspect_ratio=increase,format=${pf},crop=${bw}:${bh},gblur=sigma=3,scale=${W}:${H}:flags=bicubic,colorchannelmixer=rr=0.72:gg=0.72:bb=0.72[bg${id}];` +
       `[fg${id}]scale=${sw}:${sh}:flags=lanczos,format=${pf}[fgs${id}];` +
       `[bg${id}][fgs${id}]overlay=${px}:${py}:format=${pf === 'rgb24' ? 'rgb' : 'auto'}`
@@ -181,7 +191,7 @@ function framingChain(c, W, H, id, pf = 'rgb24') {
   const cy = Math.max(0, -py);
   const cw = Math.min(sw - cx, W - Math.max(0, px));
   const ch = Math.min(sh - cy, H - Math.max(0, py));
-  let chain = `scale=${sw}:${sh}:flags=lanczos,format=${pf}`;
+  let chain = `${filter}scale=${sw}:${sh}:flags=lanczos,format=${pf}`;
   if (cx > 0 || cy > 0 || cw < sw || ch < sh) chain += `,crop=${cw}:${ch}:${cx}:${cy}`;
   if (cw < W || ch < H) chain += `,pad=${W}:${H}:${Math.max(0, px)}:${Math.max(0, py)}:color=${pf==='rgba'?'black@0':'black'}`;
   return chain;
@@ -386,7 +396,7 @@ function buildPlan(job) {
     if (!(o.dur > 0) || o.start >= T) return;
     const idx = clipInput(o);
     if (!audioOnly && !o.hidden) {
-      const pf = o.alpha ? 'rgba' : o.hdr ? 'rgb48le' : 'rgb24';
+      const pf = o.alpha || (!o.hdr && (Number.isFinite(o.frame?.freeX)||Number.isFinite(o.frame?.freeY))) ? 'rgba' : o.hdr ? 'rgb48le' : 'rgb24';
       const lut = o.lut ? `,lut3d=file=${o.lut}:interp=tetrahedral` : '';
       const K = o.keys || {};
       const keyed = o.key && o.key.color;
@@ -408,7 +418,7 @@ function buildPlan(job) {
         const bw = even(o.box.w);
         const bh = even(o.box.h);
         const b = o.mask ? 0 : Math.max(0, Math.round(o.border?.w || 0));
-        body = `scale=${bw}:${bh}:flags=lanczos,format=${pf},setsar=1,fps=${fps}${colorAndKey}`;
+        body = `${sourceCrop(o).filter}scale=${bw}:${bh}:flags=lanczos,format=${pf},setsar=1,fps=${fps}${colorAndKey}`;
         const kx = keyExpr(K.x, tl, { scale: W });
         const ky = keyExpr(K.y, tl, { scale: H });
         const kw = keyExpr(K.w, 't', { scale: W });
