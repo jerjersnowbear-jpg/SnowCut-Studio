@@ -1,6 +1,7 @@
 // Media library: import, probe, thumbnails, preview-proxies, drag to timeline.
 import { store, makeFilmClip, makeAudioClip, makeSfxClip, makeOverlay, fillSlot, filmTiming, ovDur, trackLocked } from './store.js';
 import { el, icon, fmtDuration, uid, toast, mediaUrl } from './util.js';
+import { replaceVisual } from './visual-edit.js';
 
 const basename = (p) => p.split(/[\\/]/).pop();
 
@@ -106,6 +107,7 @@ export class Library {
   }
 
   async importPaths(paths, target) {
+    const projectAtImport = store.project;
     const added = [];
     for (const p of paths) {
       if (p.toLowerCase().endsWith('.snowcut')) {
@@ -127,6 +129,15 @@ export class Library {
       }
       else if (m.status === 'error' || m.offline) await this.retry(m);
       if (m.status === 'ready') added.push(m);
+    }
+    if (target?.replace) {
+      const track = target.track;
+      if (store.project !== projectAtImport || !['film','overlay'].includes(track) || trackLocked(store.project,track)) return added;
+      const c = store.findItem(track,target.replace);
+      const next = replaceVisual(c,added[0],c ? ovDur(c) : 0);
+      if (!next) { toast('Replacement needs a photo or a video at least as long as the selected clip.','error'); return added; }
+      if (store.update(p=>{const i=p[track].findIndex(x=>x.id===target.replace);if(i>=0)p[track][i]=next;})) store.select({track,id:target.replace});
+      return added;
     }
     if (target?.slot && added[0] && added[0].kind !== 'audio') {
       const m = added[0];
