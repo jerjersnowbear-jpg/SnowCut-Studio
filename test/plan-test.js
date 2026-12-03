@@ -40,7 +40,7 @@ const job = {
     { kind: 'image', path: path.join(work, 'card_0.png'), in: 0, dur: 3, fit: 'fill', useLook: false },
     { kind: 'video', path: path.join(media, 'clip1.mp4'), in: 1, dur: 3.5, fit: 'fill', hasAudio: true, volume: 0.8, transition: { type: 'black', dur: 1 } },
     { kind: 'video', path: path.join(media, 'clip2 noaudio.mp4'), in: 0, dur: 4, fit: 'fit', hasAudio: false, transition: { type: 'fade', dur: 1 } },
-    { kind: 'image', path: path.join(media, 'photo.jpg'), in: 0, dur: 3, fit: 'fit', transition: { type: 'none' } },
+    { kind: 'image', path: path.join(media, 'photo.jpg'), in: 0, dur: 3, srcW:1200,srcH:1800,crop:{left:.1,right:.15,top:.2,bottom:.1},frame:{zoom:.8,freeX:.22,freeY:.12},fit: 'fit', transition: { type: 'none' } },
     { kind: 'video', path: path.join(media, 'clip1.mp4'), in: 0, dur: 2.5, fit: 'fill', hasAudio: true, muted: true, transition: { type: 'circle', dur: 0.8 } },
     { kind: 'video', path: path.join(media, 'clip1.mp4'), in: 2, dur: 2, fit: 'fill', hasAudio: true, transition: { type: 'slide', dur: 0.6 } },
     { kind: 'video', path: path.join(media, 'clip1.mp4'), in: 0, dur: 2, fit: 'fill', hasAudio: true, transition: { type: 'wipe', dur: 0.6 } },
