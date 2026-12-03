@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {crossfade,syncRate,loopEnd,nearestBeat,alignBeat,routedGains,beatGrid,waveformWindow,clipCue} from '../src/js/dj-math.mjs';
+import {crossfade,syncRate,loopEnd,nearestBeat,alignBeat,routedGains,beatGrid,waveformWindow,clipCue,mixMarkers,samplerSignal,roomImpulse} from '../src/js/dj-math.mjs';
 assert.deepEqual(crossfade(0),[1,0]);
 assert.ok(Math.abs(crossfade(1)[0])<1e-10);
 for(let i=0;i<=100;i++){const [a,b]=crossfade(i/100);assert.ok(Math.abs(a*a+b*b-1)<1e-10);}
@@ -20,3 +20,9 @@ assert.deepEqual(beatGrid(0,0,10),[]);
 assert.deepEqual(waveformWindow(99,100),{start:92,length:8,end:100});
 assert.deepEqual(waveformWindow(0,2),{start:0,length:2,end:2});
 assert.equal(clipCue(10,10),null);assert.equal(clipCue(0,10),0);
+
+assert.equal(mixMarkers([{source:0,start:0},{source:1,start:4}],120,8,'bars').length,4);
+assert.equal(mixMarkers([{source:0,start:0},{source:1,start:4}],120,8,'sections')[1].time,4);
+assert.deepEqual(mixMarkers([],120,0,'bars'),[]);
+for(const name of ['kick','snare','hat','clap','riser','impact','downlift','beep']){const s=samplerSignal(name,8000);assert.ok(s.some(x=>Math.abs(x)>.01));assert.ok(s.every(x=>Number.isFinite(x)&&Math.abs(x)<=1));assert.equal(s[0],0);assert.ok(Math.abs(s.at(-1))<1e-8);}
+assert.notDeepEqual(roomImpulse(8000,0),roomImpulse(8000,1));assert.throws(()=>samplerSignal('invalid'));

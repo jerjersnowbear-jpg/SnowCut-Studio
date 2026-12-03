@@ -182,3 +182,6 @@ Intelligent Mashup Studio offers optional FFmpeg two-pass loudness normalization
 
 ### Energy-assisted mashup production
 Analyze local tracks up to 15 minutes for relative RMS energy, low-frequency energy, possible energy rises/drops and 8-second energy sections. Choose suggested beat-snapped cues or click the energy chart. These are signal-based heuristics, not semantic verse/chorus recognition. Choose 2–64 bars per source, bounded by available audio and the existing five-minute render ceiling. Editing an arrangement during a render no longer attaches an outdated render to the revised settings. Analysis is local with no new packages.
+
+### Performance effects and video integration
+Each deck offers a draggable jog seek wheel (not a vinyl scratch emulator), previous/next-beat controls, half/quarter-beat repeat loops, tempo-linked echo delay, and locally generated room reverb. Eight original synthesized performance pads feed the master and recording; up to eight simultaneous voices. Mashup insertion can include transition markers and estimated bar markers on the video timeline. These are arrangement-based guides, not detected downbeats. Marker insertion is undoable with the audio clip. No network or external sample downloads.
