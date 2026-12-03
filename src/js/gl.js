@@ -546,7 +546,8 @@ export function placeRect(srcW, srcH, outW, outH, fit, frame) {
   const s = (fit === 'fill' ? Math.max(outW / srcW, outH / srcH) : Math.min(outW / srcW, outH / srcH)) * zoom;
   const w = (srcW * s) / outW;
   const h = (srcH * s) / outH;
-  return [(1 - w) * fx, (1 - h) * fy, w, h];
+  const pos = (free, fallback, size, pixels) => Number.isFinite(free) ? Math.max(1/pixels-size, Math.min(1-1/pixels,free)) : fallback;
+  return [pos(frame?.freeX,(1-w)*fx,w,outW), pos(frame?.freeY,(1-h)*fy,h,outH), w,h];
 }
 
 /** Ken Burns window: zoom z and center (cx, cy) at progress p. */
