@@ -6,7 +6,7 @@ export function normalizeCrop(c = {}) {
 }
 export function cropPixels(c, w, h) {
   const q = normalizeCrop(c);
-  w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
+  w = Math.max(1, Math.round(w) || 1); h = Math.max(1, Math.round(h) || 1);
   const x = Math.min(w-1, Math.round(q.left*w)), y = Math.min(h-1, Math.round(q.top*h));
   return {x, y, w: Math.max(1, w-x-Math.round(q.right*w)), h: Math.max(1, h-y-Math.round(q.bottom*h))};
 }
