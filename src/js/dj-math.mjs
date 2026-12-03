@@ -32,7 +32,7 @@ export function samplerSignal(name,sr=48000){
  case 'impact':phase+=2*Math.PI*(42+50*Math.exp(-t*10))/sr;v=(.65*Math.sin(phase)+.35*noise)*Math.exp(-t*5);break;
  case 'downlift':phase+=2*Math.PI*(90+900*(1-p)**2)/sr;v=(.7*Math.sin(phase)+.3*noise)*Math.exp(-t*4);break;
  case 'beep':v=Math.sin(2*Math.PI*880*t)*Math.exp(-t*5);break;}
- const edge=Math.min(1,i/Math.max(1,sr*.003),(len-1-i)/Math.max(1,sr*.012));data[i]=Math.max(-1,Math.min(1,v*.65*edge));}
+ const edge=Math.min(1,i/Math.max(1,sr*.003),(len-1-i)/Math.max(1,sr*.012));data[i]=edge===0?0:Math.max(-1,Math.min(1,v*.65*edge));}
  return data;
 }
 export function roomImpulse(sr=48000,channel=0){if(!Number.isFinite(sr)||sr<8000||sr>96000)throw Error('Invalid sample rate.');const n=Math.floor(sr*1.3),data=new Float32Array(n);let seed=channel===0?101:711;for(let i=0;i<n;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;data[i]=(seed/2147483648-1)*(1-i/n)**3*.6;}return data;}

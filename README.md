@@ -185,3 +185,5 @@ Analyze local tracks up to 15 minutes for relative RMS energy, low-frequency ene
 
 ### Performance effects and video integration
 Each deck offers a draggable jog seek wheel (not a vinyl scratch emulator), previous/next-beat controls, half/quarter-beat repeat loops, tempo-linked echo delay, and locally generated room reverb. Eight original synthesized performance pads feed the master and recording; up to eight simultaneous voices. Mashup insertion can include transition markers and estimated bar markers on the video timeline. These are arrangement-based guides, not detected downbeats. Marker insertion is undoable with the audio clip. No network or external sample downloads.
+
+Version 4.2.1 identifies the energy-analysis, performance-effects and video-marker updates. Windows device-level acceptance testing is still required.
