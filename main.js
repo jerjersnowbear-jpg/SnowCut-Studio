@@ -550,6 +550,32 @@ ipcMain.handle('local-ai-run', async (ev, action, file) => {
   return localAi.run(action,file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local AI processing'});},model);
 });
 ipcMain.handle('local-ai-cancel', () => localAi?.cancel() || false);
+
+const djProduction=require('./shared/dj-production');
+let djBusy=false;
+function djPath(file){if(typeof file!=='string'||!path.isAbsolute(file)||kindOf(file)!=='audio')throw Error('Select a local audio file.');return file;}
+ipcMain.handle('dj-analyze',async(_e,file)=>{
+ if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;
+ try{file=djPath(file);const p=await probe(file);if(!p.hasAudio||p.duration>3600)throw Error('Choose audio no longer than one hour.');
+ const r=await run(['-hide_banner','-loglevel','error','-nostdin','-protocol_whitelist','file,pipe','-ss',String(Math.min(15,Math.max(0,p.duration-45))),'-i',file,'-t','45','-vn','-ac','1','-ar','11025','-f','f32le','pipe:1']);
+ if(r.code!==0||!r.stdout.length)throw Error('Could not analyze key.');
+ const samples=new Float32Array(Math.floor(r.stdout.length/4));for(let i=0;i<samples.length;i++)samples[i]=r.stdout.readFloatLE(i*4);
+ const key=djProduction.keyEstimate(samples);let beat={};try{beat=await services.beats(file);}catch{}
+ return {bpm:beat.bpm||null,beats:Array.isArray(beat.beats)?beat.beats.slice(0,10000):[],key};}finally{djBusy=false;}
+});
+ipcMain.handle('dj-arrange',(_e,style,bpm,tracks)=>djProduction.makeArrangement(style,bpm,tracks));
+ipcMain.handle('dj-pitch-match',(_e,a,b)=>djProduction.pitchMatch(a,b));
+ipcMain.handle('dj-render',async(_e,job)=>{
+ if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp;
+ try{if(!job||!Array.isArray(job.files)||job.files.length!==2||!['wav','flac'].includes(job.format))throw Error('Invalid mix.');
+ const files=job.files.map(djPath),dir=path.join(app.getPath('videos'),'SnowCut','Mashups');await fsp.mkdir(dir,{recursive:true});
+ const out=path.join(dir,'Mashup '+new Date().toISOString().replace(/[:.]/g,'-')+' '+crypto.randomUUID().slice(0,8)+'.'+job.format);temp=out;
+ const args=djProduction.renderArgs(files,job.rows,job.format,out);
+ const durations=await Promise.all(files.map(async f=>(await probe(f)).duration));for(const r of job.rows)if(r.offset+r.duration*r.tempo>durations[r.source]+.1)throw Error('A segment exceeds its source duration.');
+ const result=await run(args);if(result.code!==0)throw Error(result.stderr.slice(-1000)||'Mix render failed.');temp=null;return out;
+ }finally{if(temp)await fsp.rm(temp,{force:true}).catch(()=>{});djBusy=false;}
+});
+
 ipcMain.handle('kind-of', (_e, p) => kindOf(p));
 ipcMain.handle('probe', (_e, p) => probe(p));
 ipcMain.handle('thumbnail', (_e, p, kind, duration) => thumbnail(p, kind, duration).catch(() => null));

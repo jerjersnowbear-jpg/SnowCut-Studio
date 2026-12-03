@@ -8,6 +8,10 @@ const on = (channel) => (cb) => {
 };
 
 contextBridge.exposeInMainWorld('snow', {
+  djAnalyze: p=>ipcRenderer.invoke('dj-analyze',p),
+  djArrange: (s,b,t)=>ipcRenderer.invoke('dj-arrange',s,b,t),
+  djPitchMatch: (a,b)=>ipcRenderer.invoke('dj-pitch-match',a,b),
+  djRender: job=>ipcRenderer.invoke('dj-render',job),
   pickMedia: () => ipcRenderer.invoke('pick-media'),
   kindOf: (p) => ipcRenderer.invoke('kind-of', p),
   localAiRun: (action,p) => ipcRenderer.invoke('local-ai-run',action,p),
