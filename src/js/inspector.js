@@ -655,7 +655,15 @@ export class Inspector {
     }
     const grid = el('div', { class: 'tx-grid' });
     const cur = clip.transition?.type || 'none';
-    for (const t of TRANSITIONS) {
+    const categories = ['All', 'Original', ...new Set(TRANSITIONS.map(t=>t.category).filter(Boolean))];
+    const search = el('input',{type:'search',placeholder:'Search transitions', 'aria-label':'Search transitions',style:{width:'100%',marginBottom:'6px'}});
+    const category = el('select',{'aria-label':'Transition category',style:{width:'100%',marginBottom:'8px'}},categories.map(c=>el('option',{value:c},c)));
+    const count = el('div',{style:{marginBottom:'6px',fontSize:'11px'}});
+    const draw = () => {
+      grid.replaceChildren();
+      const list = TRANSITIONS.filter(t=>(category.value==='All'||(t.category||'Original')===category.value)&&((t.name+' '+(t.category||'Original')).toLowerCase().includes(search.value.toLowerCase().trim())));
+      count.textContent = list.length + ' transitions';
+      for (const t of list) {
       grid.append(
         el(
           'button',
@@ -669,12 +677,14 @@ export class Inspector {
               this.render();
             },
           },
-          el('i', { style: { background: TX_SWATCH[t.id] } }),
+          el('i', { style: { background: TX_SWATCH[t.id] || `linear-gradient(${(t.code*37)%360}deg,#6cb8ff 0%,#6cb8ff 42%,#e6c17a 58%,#e6c17a 100%)` } }),
           t.name
         )
       );
     }
-    wrap.append(grid);
+    };
+    search.addEventListener('input',draw); category.addEventListener('change',draw); draw();
+    wrap.append(search,category,count,grid);
     if (cur !== 'none') wrap.append(slider({ label: 'Length', min: 0.2, max: 3, step: 0.1, value: clip.transition.dur || 1, fmt: secs, def: 1, onInput: (v) => upd((p) => (p.film.find((x) => x.id === clip.id).transition.dur = v), 'txd') }));
     wrap.append(
       el('div', { class: 'btn-row', style: { marginTop: '8px' } }, el('button', {

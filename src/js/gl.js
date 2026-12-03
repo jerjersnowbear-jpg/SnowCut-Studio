@@ -1,3 +1,4 @@
+import { TRANSITION_CODES, TRANSITION_SHADER } from './transition-pack.js';
 // WebGL2 compositor for the live preview. Pass 1 draws the film track (two
 // layers for transitions, each with its own 3D LUT, blurred-background fill),
 // pass 2 draws overlay clips (B-roll, picture in picture) on top, and the final
@@ -55,6 +56,7 @@ uniform float fxShift;
 vec3 comp(vec2 p) {
   float q = 1.0 - progress;
   if (ttype == 0 || hasB < 0.5) return A(p);
+  ${TRANSITION_SHADER}
   if (ttype == 1) return xm(A(p), B(p), q);
   if (ttype == 2 || ttype == 3) {
     vec3 bg = ttype == 2 ? vec3(0.0) : vec3(1.0);
@@ -237,7 +239,7 @@ void main() {
   o = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
 
-const TTYPE = { none: 0, fade: 1, black: 2, white: 3, wipe: 4, slide: 5, circle: 6, zoom: 7, glitch: 8, whip: 9, leak: 1, burn: 1 };
+const TTYPE = { none: 0, fade: 1, black: 2, white: 3, wipe: 4, slide: 5, circle: 6, zoom: 7, glitch: 8, whip: 9, leak: 1, burn: 1, ...TRANSITION_CODES };
 
 export class Compositor {
   constructor(canvas) {

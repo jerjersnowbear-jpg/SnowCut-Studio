@@ -11,7 +11,9 @@
  * cwd = workDir. That avoids escaping Windows paths inside filter graphs.
  */
 
+const { EXTRA_XFADE } = require('./transition-pack');
 const XFADE = {
+  ...Object.fromEntries(Object.keys(EXTRA_XFADE).map(id => [id, 'custom'])),
   fade: 'fade',
   black: 'fadeblack',
   white: 'fadewhite',
@@ -336,7 +338,7 @@ function buildPlan(job) {
         len += job.clips[i].dur;
       } else {
         const offset = len - t.dur;
-        graph.push(`[${vCur}][v${i}]xfade=transition=${XFADE[t.type]}:duration=${n(t.dur)}:offset=${n(offset)}[${vOut}]`);
+        graph.push(`[${vCur}][v${i}]xfade=transition=${XFADE[t.type]}${EXTRA_XFADE[t.type] ? `:expr='${EXTRA_XFADE[t.type]}'` : ''}:duration=${n(t.dur)}:offset=${n(offset)}[${vOut}]`);
         graph.push(`[${aCur}][a${i}]acrossfade=d=${n(t.dur)}:c1=tri:c2=tri[${aOut}]`);
         if (FX_TRANSITIONS.has(t.type)) fxWindows.push({ type: t.type, start: offset, dur: t.dur });
         len = offset + job.clips[i].dur;
