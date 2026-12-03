@@ -176,3 +176,6 @@ DJ Studio additionally includes clickable source waveforms, estimated beat-phase
 
 ### Four-deck performance update
 Decks A–D support independent playback, EQ, filter, echo, hot cues, loop and mute/solo. Crossfader assignments are left, right, or thru. Choose any loaded leader/follower for tempo and approximate beat-phase alignment. Click the overview or scrolling waveform to seek, zoom 4–32 seconds, edit the beat anchor and regenerate a constant-tempo grid, or correct half/double BPM. Four cues per file are persisted locally (last 100 source paths). Real-time scratch emulation and separate headphone hardware routing are not implemented.
+
+### Offline mastering
+Intelligent Mashup Studio offers optional FFmpeg two-pass loudness normalization with targets −11, −14, −16 or −23 LUFS and −1.5 dBTP. It defaults to −14 LUFS for video work; users can turn it off. WAV and FLAC use 24-bit stereo PCM precision. Silent or unmeasurable mixes fail clearly when normalization is enabled. Targets are engineering goals, not a guarantee for every recording. The mastered result is saved separately; original songs are unchanged. Automated render regression includes loudness and peak checks.

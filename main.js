@@ -585,14 +585,18 @@ ipcMain.handle('dj-open-session',async()=>{
 ipcMain.handle('dj-arrange',(_e,style,bpm,tracks)=>djProduction.makeArrangement(style,bpm,tracks));
 ipcMain.handle('dj-pitch-match',(_e,a,b)=>djProduction.pitchMatch(a,b));
 ipcMain.handle('dj-render',async(_e,job)=>{
- if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp;
+ if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp,intermediate;
  try{if(!job||!Array.isArray(job.files)||job.files.length!==2||!['wav','flac'].includes(job.format))throw Error('Invalid mix.');
  const files=job.files.map(djPath),dir=path.join(app.getPath('videos'),'SnowCut','Mashups');await fsp.mkdir(dir,{recursive:true});
  const out=path.join(dir,'Mashup '+new Date().toISOString().replace(/[:.]/g,'-')+' '+crypto.randomUUID().slice(0,8)+'.'+job.format);temp=out;
- const args=djProduction.renderArgs(files,job.rows,job.format,out);
+ const target=job.target??null;if(target!==null&&![-11,-14,-16,-23].includes(target))throw Error('Invalid loudness target.');
+ if(target!==null)intermediate=path.join(dir,'.unmastered-'+crypto.randomUUID()+'.wav');
+ const args=djProduction.renderArgs(files,job.rows,intermediate?'wav':job.format,intermediate||out);
  const durations=await Promise.all(files.map(async f=>(await probe(f)).duration));for(const r of job.rows)if(r.offset+r.duration*r.tempo>durations[r.source]+.1)throw Error('A segment exceeds its source duration.');
- const result=await run(args);if(result.code!==0)throw Error(result.stderr.slice(-1000)||'Mix render failed.');temp=null;return out;
- }finally{if(temp)await fsp.rm(temp,{force:true}).catch(()=>{});djBusy=false;}
+ const result=await run(args);if(result.code!==0)throw Error(result.stderr.slice(-1000)||'Mix render failed.');
+ if(intermediate){const measured=await run(djProduction.measureArgs(intermediate,target));if(measured.code!==0)throw Error('Loudness measurement failed.');const data=djProduction.parseLoudness(measured.stderr);const mastered=await run(djProduction.masterArgs(intermediate,out,job.format,target,data));if(mastered.code!==0)throw Error(mastered.stderr.slice(-1000)||'Mastering failed.');}
+ temp=null;return out;
+ }finally{if(temp)await fsp.rm(temp,{force:true}).catch(()=>{});if(intermediate)await fsp.rm(intermediate,{force:true}).catch(()=>{});djBusy=false;}
 });
 
 ipcMain.handle('kind-of', (_e, p) => kindOf(p));

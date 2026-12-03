@@ -50,6 +50,11 @@ function renderArgs(files,rows,format,out){
  filters.push((refs[source].length>1?'[s'+j+']':'['+source+':a:0]')+chain.join(',')+'[r'+j+']');
  });
  filters.push(rows.map((_,i)=>'[r'+i+']').join('')+'amix=inputs='+rows.length+':duration=longest:normalize=0,alimiter=limit=0.89:level=false:latency=true,atrim=duration='+fmt(end)+'[mix]');
- return [...args,'-filter_complex',filters.join(';'),'-map','[mix]','-vn','-ar','48000','-ac','2','-c:a',format==='wav'?'pcm_s24le':'flac',out];
+ return [...args,'-filter_complex',filters.join(';'),'-map','[mix]','-vn','-ar','48000','-ac','2',...outputCodec(format),out];
 }
-module.exports={keyEstimate,pitchMatch,makeArrangement,renderArgs};
+function masterTarget(target){if(![-11,-14,-16,-23].includes(target))throw Error('Choose a supported loudness target.');return 'loudnorm=I='+target+':TP=-1.5:LRA=7';}
+function measureArgs(file,target){return ['-hide_banner','-nostdin','-protocol_whitelist','file,pipe','-i',file,'-vn','-af',masterTarget(target)+':print_format=json','-f','null','-'];}
+function parseLoudness(stderr){const matches=String(stderr).match(/\{\s*"input_i"\s*:[\s\S]*?\}/g);if(!matches?.length)throw Error('Could not measure audio loudness.');const m=JSON.parse(matches.at(-1)),keys=['input_i','input_lra','input_tp','input_thresh','target_offset'],ranges=[[-99,0],[0,99],[-99,99],[-99,0],[-99,99]],values={};for(let i=0;i<keys.length;i++){const k=keys[i],v=Number(m[k]);if(m[k]===null||m[k]===''||!Number.isFinite(v)||v<ranges[i][0]||v>ranges[i][1])throw Error('Mix is silent or unsuitable for loudness normalization.');values[k]=v;}return values;}
+function outputCodec(format){if(format==='wav')return ['-c:a','pcm_s24le'];if(format==='flac')return ['-c:a','flac','-sample_fmt','s32','-bits_per_raw_sample','24'];throw Error('Unsupported audio format.');}
+function masterArgs(file,out,format,target,measured){const prefix=masterTarget(target),m=parseLoudness(JSON.stringify(measured));return ['-hide_banner','-loglevel','error','-nostdin','-y','-protocol_whitelist','file,pipe','-i',file,'-vn','-af',prefix+':linear=true:measured_I='+m.input_i+':measured_LRA='+m.input_lra+':measured_TP='+m.input_tp+':measured_thresh='+m.input_thresh+':offset='+m.target_offset,'-ar','48000','-ac','2',...outputCodec(format),out];}
+module.exports={keyEstimate,pitchMatch,makeArrangement,renderArgs,measureArgs,parseLoudness,masterArgs,outputCodec};
