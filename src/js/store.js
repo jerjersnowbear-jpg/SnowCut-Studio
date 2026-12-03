@@ -1,6 +1,8 @@
 // Project state, undo history, selection and change notifications.
 import { uid, toast } from './util.js';
 
+import { EXTRA_TRANSITIONS } from './transition-pack.js';
+
 export const TRANSITIONS = [
   { id: 'none', name: 'Cut' },
   { id: 'fade', name: 'Crossfade' },
@@ -14,6 +16,7 @@ export const TRANSITIONS = [
   { id: 'glitch', name: 'Glitch' },
   { id: 'leak', name: 'Light leak' },
   { id: 'burn', name: 'Film burn' },
+  ...EXTRA_TRANSITIONS,
 ];
 
 export const ASPECTS = {
