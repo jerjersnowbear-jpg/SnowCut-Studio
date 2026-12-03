@@ -2,3 +2,5 @@ export function crossfade(x){x=Math.max(0,Math.min(1,Number(x)||0));return [Math
 export function syncRate(masterBpm,slaveBpm,masterRate=1){const n=Number(masterBpm)*Number(masterRate)/Number(slaveBpm);return Number.isFinite(n)&&n>=0.5&&n<=2?n:null;}
 export function loopEnd(start,bpm,beats,duration){if(![start,bpm,beats,duration].every(Number.isFinite)||start<0||bpm<=0||beats<=0||duration<=start)return null;const end=start+60*beats/bpm;return end<=duration?end:null;}
 export function nearestBeat(t,beats){if(!Number.isFinite(t)||!Array.isArray(beats)||!beats.length)return t;return beats.reduce((best,b)=>Number.isFinite(b)&&Math.abs(b-t)<Math.abs(best-t)?b:best,Number.isFinite(beats[0])?beats[0]:t);}
+
+export function alignBeat(a,b,gridA,gridB,bpmA,bpmB,duration){if(![a,b,bpmA,bpmB,duration].every(Number.isFinite)||bpmA<=0||bpmB<=0||!Array.isArray(gridA)||!Array.isArray(gridB)||!gridA.length||!gridB.length||!Number.isFinite(gridA[0])||!Number.isFinite(gridB[0]))return null;const pa=60/bpmA,pb=60/bpmB,phase=((a-gridA[0])%pa+pa)%pa/pa;const ideal=gridB[0]+phase*pb,t=ideal+Math.round((b-ideal)/pb)*pb;return t>=0&&t<duration?t:null;}

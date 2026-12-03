@@ -563,6 +563,25 @@ ipcMain.handle('dj-analyze',async(_e,file)=>{
  const key=djProduction.keyEstimate(samples);let beat={};try{beat=await services.beats(file);}catch{}
  return {bpm:beat.bpm||null,beats:Array.isArray(beat.beats)?beat.beats.slice(0,10000):[],key};}finally{djBusy=false;}
 });
+ipcMain.handle('dj-stems',async(ev,file)=>{
+ if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp;
+ try{file=djPath(file);if(!engine)throw Error(engineError);
+ localAi ||= createAiRunner({root:path.join(app.getPath('userData'),'ai-media'),script:path.join(ASSETS,'snowcut-ai.py'),ffmpeg:FFMPEG,kindOf});
+ const r=await localAi.run('stems',file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local stem separation'});});
+ const stems=r.files, out=path.join(path.dirname(stems[0]),'instrumental.wav');temp=out;
+ const args=['-hide_banner','-loglevel','error','-nostdin','-y'];for(const f of stems.slice(1))args.push('-protocol_whitelist','file,pipe','-i',f);
+ args.push('-filter_complex','[0:a][1:a][2:a]amix=inputs=3:normalize=0:duration=longest,alimiter=limit=0.95:level=false:latency=true[m]','-map','[m]','-ac','2','-c:a','pcm_s24le',out);
+ const result=await run(args);if(result.code!==0)throw Error(result.stderr.slice(-1000)||'Instrumental reconstruction failed.');
+ temp=null;return {files:[...stems,out]};}finally{if(temp)await fsp.rm(temp,{force:true}).catch(()=>{});djBusy=false;}
+});
+ipcMain.handle('dj-open-session',async()=>{
+ const pick=await dialog.showOpenDialog(win,{title:'Open SnowCut Mashup session',properties:['openFile'],filters:[{name:'Mashup JSON',extensions:['json']}]});
+ if(pick.canceled||!pick.filePaths[0])return null;
+ const file=pick.filePaths[0],stat=await fsp.stat(file);if(!stat.isFile()||stat.size>262144)throw Error('Invalid or oversized mashup session.');
+ const s=JSON.parse(await fsp.readFile(file,'utf8'));if(!s||s.schema!==1||!Array.isArray(s.files)||s.files.length!==2||!Number.isFinite(s.bpm)||s.bpm<40||s.bpm>240||!['blend','crossfade','drop','alternating','bed'].includes(s.style))throw Error('Invalid mashup session.');
+ const files=s.files.map(djPath);djProduction.renderArgs(files,s.rows,'wav','validation.wav');
+ return {files,rows:s.rows,bpm:s.bpm,style:s.style};
+});
 ipcMain.handle('dj-arrange',(_e,style,bpm,tracks)=>djProduction.makeArrangement(style,bpm,tracks));
 ipcMain.handle('dj-pitch-match',(_e,a,b)=>djProduction.pitchMatch(a,b));
 ipcMain.handle('dj-render',async(_e,job)=>{
