@@ -299,11 +299,11 @@ async function reverseClip(file, inPoint, dur, hasAudio, progress = () => {}) {
 async function saveRecording(bytes, name = 'Voiceover') {
   const dir = path.join(ctx.app.getPath('videos'), 'SnowCut', 'Recordings');
   await fsp.mkdir(dir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)+(name==='DJ Mix'?' '+require('crypto').randomUUID().slice(0,8):'');
   const webm = path.join(dir, `${name} ${stamp}.webm`);
   const wav = path.join(dir, `${name} ${stamp}.wav`);
   await fsp.writeFile(webm, Buffer.from(bytes));
-  const r = await ff(['-hide_banner', '-y', '-i', webm, '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', wav]);
+  const r = await ff(['-hide_banner', '-y', '-i', webm, '-vn', '-ac', name==='DJ Mix'?'2':'1', '-ar', '48000', '-c:a', 'pcm_s16le', wav]);
   if (r.code !== 0) throw new Error('Could not save the recording.');
   await fsp.rm(webm, { force: true });
   return wav;

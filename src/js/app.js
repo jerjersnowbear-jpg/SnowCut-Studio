@@ -14,6 +14,7 @@ import { syncMic } from './smart.js';
 import { Scopes } from './scopes.js';
 import { StageEditor } from './stageedit.js';
 import {installWorkspace} from './workspace-ui.js';
+import {djStudio} from './dj-studio.js';
 import {assetsDialog,kineticDialog,captureDialog,tutorialDialog,visualLibraryDialog,motionLibraryDialog,transitionLibraryDialog} from './offline-studios.js';
 import { soundLibrary, recordVoiceover, chaptersDialog, thumbnailMaker, publishDialog, brandKitDialog, applyBrandKit, loadBrandFonts, lastExport } from './v3ui.js';
 
@@ -1077,7 +1078,8 @@ const moreBtn = tb('menu', '', 'Menu: templates, save as, collect project, capti
     { label: 'New from template...', icon: 'sparkle', run: templateDialog },
     {label:'Install offline models...',icon:'download',run:offlineModelsDialog},
     {label:'Screen & camera recording...',icon:'record',run:()=>captureDialog({modal,library,preview})},
-    {label:'Original audio library (300 assets)...',icon:'music',run:()=>assetsDialog({modal,library,preview})},
+    {label:'SnowCut DJ Studio (offline)...',icon:'music',run:()=>djStudio({modal,library,preview})},
+     {label:'Original audio library (300 assets)...',icon:'music',run:()=>assetsDialog({modal,library,preview})},
     {label:'Animated backgrounds & stickers (200)...',icon:'photo',run:()=>visualLibraryDialog({modal,library,preview})},
     {label:'Motion titles (100)...',icon:'text',run:()=>motionLibraryDialog({modal,preview})},
     {label:'Transition presets (100)...',icon:'film',run:()=>transitionLibraryDialog({modal})},
@@ -1268,7 +1270,7 @@ workspaceUI=installWorkspace({preview,inspector,timeline,scopes,modal,actions:{s
 {name:'Import media',group:'Media',workspace:'edit',run:()=>library.pick()},{name:'Project templates',group:'Projects',workspace:'edit',run:templateDialog},{name:'Save project',group:'Projects',run:()=>save()},
 {name:'Motion title library',group:'Motion',workspace:'motion',run:()=>motionLibraryDialog({modal,preview})},{name:'Transition presets',group:'Motion',workspace:'motion',run:()=>transitionLibraryDialog({modal})},
 {name:'Kinetic typography / lyrics',group:'Typography',workspace:'type',run:()=>kineticDialog({modal,preview})},{name:'Text-to-speech studio',group:'Audio',workspace:'type',run:()=>inspector.show('narration')},
-{name:'Original audio library',group:'Assets',workspace:'audio',run:()=>assetsDialog({modal,library,preview})},{name:'Audio mixer',group:'Audio',workspace:'audio',run:()=>workspaceUI.mixer()},{name:'Animated backgrounds and stickers',group:'Assets',workspace:'motion',run:()=>visualLibraryDialog({modal,library,preview})},
+{name:'SnowCut DJ Studio',group:'Audio',workspace:'audio',run:()=>djStudio({modal,library,preview})},{name:'Original audio library',group:'Assets',workspace:'audio',run:()=>assetsDialog({modal,library,preview})},{name:'Audio mixer',group:'Audio',workspace:'audio',run:()=>workspaceUI.mixer()},{name:'Animated backgrounds and stickers',group:'Assets',workspace:'motion',run:()=>visualLibraryDialog({modal,library,preview})},
 {name:'Screen and webcam capture',group:'Capture',workspace:'capture',run:()=>captureDialog({modal,library,preview})},{name:'Record voiceover',group:'Capture',workspace:'capture',run:actions.recordVoiceover},
 {name:'Install offline AI models',group:'AI Lab',workspace:'ai',run:offlineModelsDialog},{name:'Smart editing and transcript tools',group:'AI Lab',workspace:'ai',run:()=>inspector.show('smart')},
 {name:'Color grading',group:'Color',workspace:'color',run:()=>inspector.show('look')},{name:'Toggle color scopes',group:'Color',workspace:'color',run:()=>scopes.toggle()},
