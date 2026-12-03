@@ -8,6 +8,7 @@ import { presetStages, hasCamera, CAMERA_PROPS, cameraWindow } from './keys.js';
 import { placeRect, motionWindow, applyWindow } from './gl.js';
 import { drawMaskShape, fxImage, ovalMask } from './fxart.js';
 import { el, icon, fmtTime, toast } from './util.js';
+import { cropPixels } from './visual-edit.js';
 import { toSrt } from './captions.js';
 
 export const PRESETS = [
@@ -102,7 +103,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     }
     const color = colorFor(c, m, true);
     const camera = hasCamera(c) ? Object.fromEntries(CAMERA_PROPS.filter((k) => c.keys[k]?.length).map((k) => [k, c.keys[k]])) : null;
-    const common = { ...base, srcW: m.width, srcH: m.height, fit: c.fit || 'fill', frame: frameOf(c), motion: c.motion, keys: camera, lut: lutFor(color), hdr: !!color?.input, hasAudio: !!m.hasAudio, fx: presetStages(c.voicePreset) };
+    const common = { ...base, srcW: m.width, srcH: m.height, crop:c.crop, fit: c.fit || 'fill', frame: frameOf(c), motion: c.motion, keys: camera, lut: lutFor(color), hdr: !!color?.input, hasAudio: !!m.hasAudio, fx: presetStages(c.voicePreset) };
     if (c.kind === 'video') clips.push({ ...common, kind: 'video', path: exportPath(m, c), in: c.in, srcDur: srcDur(c), speed: c.speed || 1, ramp: c.ramp || null });
     else clips.push({ ...common, kind: 'image', path: m.path, in: 0 });
   }
@@ -122,14 +123,15 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
     }
     const d = ovDur(o);
     const color = colorFor(o, m, true);
-    const out = { kind: o.kind, path: m.path, hidden:trackHidden(p,'overlay'), blendMode:o.mode==='full'?o.blendMode||'normal':'normal', ramp:o.ramp||null, alpha: !!m.alpha, in: o.in || 0, dur: d, srcDur: o.kind === 'video' ? srcDur(o) : d, speed: o.speed || 1, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 && audioEnabled(p,'overlay',o) && !clipIsRamped(o) ? { volume: o.volume } : null };
+    const out = { kind: o.kind, path: m.path, hidden:trackHidden(p,'overlay'), blendMode:o.mode==='full'?o.blendMode||'normal':'normal', ramp:o.ramp||null, alpha: !!m.alpha, in: o.in || 0, dur: d, srcDur: o.kind === 'video' ? srcDur(o) : d, speed: o.speed || 1, start: o.start, mode: o.mode, srcW: m.width, srcH: m.height, crop:o.crop, fit: o.fit || 'fill', frame: frameOf(o), opacity: o.opacity ?? 1, lut: lutFor(color), hdr: !!color?.input, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, hasAudio: !!m.hasAudio, audio: (o.volume || 0) > 0 && audioEnabled(p,'overlay',o) && !clipIsRamped(o) ? { volume: o.volume } : null };
     const K = o.keys || {};
     out.keys = {};
     if (K.opacity?.length) out.keys.opacity = K.opacity;
     if (o.key?.color) out.key = { color: o.key.color, similarity: o.key.similarity ?? 0.3, blend: o.key.blend ?? 0.1, spill: o.key.spill || null };
     const oi = overlays.length;
     if (o.mode === 'pip') {
-      const b = pipBoxAt(o, m.width, m.height, W, H, 0);
+      const q = cropPixels(o.crop,m.width,m.height);
+      const b = pipBoxAt(o, q.w, q.h, W, H, 0);
       out.box = { x: b.x, y: b.y, w: b.w0, h: b.h0 };
       if (K.x?.length) out.keys.x = K.x;
       if (K.y?.length) out.keys.y = K.y;
