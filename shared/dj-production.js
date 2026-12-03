@@ -16,12 +16,13 @@ function keyEstimate(samples,sr=11025){
  scores.sort((a,b)=>b.score-a.score);const best=scores[0];return {...best,confidence:Math.max(0,Math.min(1,(best.score-scores[1].score)*4))};
 }
 function pitchMatch(a,b){if(!a||!b||!Number.isInteger(a.root)||!Number.isInteger(b.root)||a.mode!==b.mode)return null;return ((a.root-b.root+18)%12)-6;}
-function makeArrangement(style,bpm,tracks){
+function makeArrangement(style,bpm,tracks,bars=8){
  if(!Number.isFinite(bpm)||bpm<40||bpm>240||!Array.isArray(tracks)||tracks.length!==2)throw Error('Choose two tracks and a BPM between 40 and 240.');
+ if(!Number.isInteger(bars)||bars<2||bars>64)throw Error('Choose 2–64 bars per source.');
  const beat=60/bpm,bar=beat*4;
  const sources=tracks.map(t=>{const tempo=bpm/t.bpm;if(!Number.isFinite(tempo)||tempo<.5||tempo>2||!Number.isFinite(t.duration)||!Number.isFinite(t.cue)||t.cue<0||t.cue>=t.duration)throw Error('Check source BPM, cue and duration.');return {...t,tempo,available:(t.duration-t.cue)/tempo};});
  const maxBars=Math.floor(Math.min(...sources.map(t=>t.available))/bar);if(maxBars<2)throw Error('Choose cues with at least two bars remaining on both tracks.');
- const n=Math.min(8,maxBars)*bar,short=Math.max(bar,Math.floor(n/bar/2)*bar);
+ const n=Math.min(bars,maxBars,Math.floor(150/bar))*bar,short=Math.max(bar,Math.floor(n/bar/2)*bar);
  const row=(source,start,duration,offset=0,gain=.75,fadeIn=.02,fadeOut=.02)=>({source,start,duration,offset:sources[source].cue+offset*sources[source].tempo,tempo:sources[source].tempo,pitch:0,gain,fadeIn,fadeOut});
  switch(style){
  case 'blend':return [row(0,0,n,0,.65),row(1,0,n,0,.65)];
@@ -57,4 +58,24 @@ function measureArgs(file,target){return ['-hide_banner','-nostdin','-protocol_w
 function parseLoudness(stderr){const matches=String(stderr).match(/\{\s*"input_i"\s*:[\s\S]*?\}/g);if(!matches?.length)throw Error('Could not measure audio loudness.');const m=JSON.parse(matches.at(-1)),keys=['input_i','input_lra','input_tp','input_thresh','target_offset'],ranges=[[-99,0],[0,99],[-99,99],[-99,0],[-99,99]],values={};for(let i=0;i<keys.length;i++){const k=keys[i],v=Number(m[k]);if(m[k]===null||m[k]===''||!Number.isFinite(v)||v<ranges[i][0]||v>ranges[i][1])throw Error('Mix is silent or unsuitable for loudness normalization.');values[k]=v;}return values;}
 function outputCodec(format){if(format==='wav')return ['-c:a','pcm_s24le'];if(format==='flac')return ['-c:a','flac','-sample_fmt','s32','-bits_per_raw_sample','24'];throw Error('Unsupported audio format.');}
 function masterArgs(file,out,format,target,measured){const prefix=masterTarget(target),m=parseLoudness(JSON.stringify(measured));return ['-hide_banner','-loglevel','error','-nostdin','-y','-protocol_whitelist','file,pipe','-i',file,'-vn','-af',prefix+':linear=true:measured_I='+m.input_i+':measured_LRA='+m.input_lra+':measured_TP='+m.input_tp+':measured_thresh='+m.input_thresh+':offset='+m.target_offset,'-ar','48000','-ac','2',...outputCodec(format),out];}
-module.exports={keyEstimate,pitchMatch,makeArrangement,renderArgs,measureArgs,parseLoudness,masterArgs,outputCodec};
+function energyProfile(samples,sr=8000){
+ if(!samples||!Number.isFinite(sr)||sr<1000||sr>48000)return {duration:0,points:[],drops:[],sections:[]};
+ const frame=Math.floor(sr*.5),alpha=1-Math.exp(-2*Math.PI*160/sr),points=[];let low=0;
+ for(let start=0;start<samples.length;start+=frame){const n=Math.min(frame,samples.length-start);let sum=0,bass=0;for(let i=0;i<n;i++){const v=Number(samples[start+i])||0;low+=alpha*(v-low);sum+=v*v;bass+=low*low;}points.push({time:start/sr,rms:Math.sqrt(sum/n),bass:Math.sqrt(bass/n)});}
+ const duration=samples.length/sr;if(!points.length)return {duration,points:[],drops:[],sections:[]};
+ const scale=Math.max(1e-6,...points.map(p=>p.rms)),bscale=Math.max(1e-6,...points.map(p=>p.bass));
+ for(const p of points){p.energy=p.rms/scale;p.low=p.bass/bscale;delete p.rms;delete p.bass;}
+ const avg=(a,b,key)=>{const from=Math.max(0,a),to=Math.min(points.length,b);let v=0;for(let i=from;i<to;i++)v+=points[i][key];return to>from?v/(to-from):0;};
+ const candidates=[];if(scale>1e-5){for(let i=4;i+4<=points.length;i++){const before=avg(i-4,i,'energy'),after=avg(i,i+4,'energy'),lo=avg(i,i+4,'low')-avg(i-4,i,'low'),score=.55*(after-before)+.45*lo;if(after>.25&&score>.19)candidates.push({time:points[i].time,score});}}
+ candidates.sort((a,b)=>b.score-a.score);const drops=[];for(const c of candidates){if(drops.every(d=>Math.abs(d.time-c.time)>=4))drops.push(c);if(drops.length>=8)break;}
+ const sections=[];for(let i=0;i<points.length;i+=16){const value=avg(i,i+16,'energy'),bass=avg(i,i+16,'low');sections.push({start:points[i].time,end:Math.min(duration,points[i].time+8),energy:value,bass,label:scale<=1e-5?'quiet':value>=.65?'high energy':value>=.30?'medium energy':'low energy'});}
+ return {duration,points:points.map(p=>({time:p.time,energy:Number(p.energy.toFixed(3)),low:Number(p.low.toFixed(3))})),drops:drops.sort((a,b)=>a.time-b.time),sections};
+}
+function recommendCues(profile,bpm,anchor,needed=8){
+ if(!profile||!Array.isArray(profile.sections)||!Number.isFinite(profile.duration)||!Number.isFinite(bpm)||bpm<20||bpm>300||!Number.isFinite(anchor)||anchor<0||!Number.isFinite(needed)||needed<=0)return [];
+ const beat=60/bpm, snap=t=>Math.max(0,anchor+Math.round((t-anchor)/beat)*beat),end=profile.duration-needed;
+ if(end<0)return [];
+ const options=[{time:Math.max(0,anchor),label:'First beat',score:.1},...((profile.drops||[]).map(d=>({time:d.time,label:'Energy rise / possible drop',score:.9+d.score}))),...profile.sections.filter(s=>s.label!=='quiet').map(s=>({time:s.start,label:s.label+' section',score:.2+s.energy*.6+s.bass*.2}))];
+ const picks=[];for(const c of options.sort((a,b)=>b.score-a.score)){const time=snap(c.time);if(time>end||time<0||picks.some(p=>Math.abs(p.time-time)<beat*4))continue;picks.push({time:Number(time.toFixed(3)),label:c.label,score:Number(c.score.toFixed(3))});if(picks.length===6)break;}return picks;
+}
+module.exports={energyProfile,recommendCues,keyEstimate,pitchMatch,makeArrangement,renderArgs,measureArgs,parseLoudness,masterArgs,outputCodec};

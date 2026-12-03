@@ -179,3 +179,6 @@ Decks A–D support independent playback, EQ, filter, echo, hot cues, loop and m
 
 ### Offline mastering
 Intelligent Mashup Studio offers optional FFmpeg two-pass loudness normalization with targets −11, −14, −16 or −23 LUFS and −1.5 dBTP. It defaults to −14 LUFS for video work; users can turn it off. WAV and FLAC use 24-bit stereo PCM precision. Silent or unmeasurable mixes fail clearly when normalization is enabled. Targets are engineering goals, not a guarantee for every recording. The mastered result is saved separately; original songs are unchanged. Automated render regression includes loudness and peak checks.
+
+### Energy-assisted mashup production
+Analyze local tracks up to 15 minutes for relative RMS energy, low-frequency energy, possible energy rises/drops and 8-second energy sections. Choose suggested beat-snapped cues or click the energy chart. These are signal-based heuristics, not semantic verse/chorus recognition. Choose 2–64 bars per source, bounded by available audio and the existing five-minute render ceiling. Editing an arrangement during a render no longer attaches an outdated render to the revised settings. Analysis is local with no new packages.

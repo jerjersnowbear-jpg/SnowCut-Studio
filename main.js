@@ -582,7 +582,20 @@ ipcMain.handle('dj-open-session',async()=>{
  const files=s.files.map(djPath);djProduction.renderArgs(files,s.rows,'wav','validation.wav');
  return {files,rows:s.rows,bpm:s.bpm,style:s.style};
 });
-ipcMain.handle('dj-arrange',(_e,style,bpm,tracks)=>djProduction.makeArrangement(style,bpm,tracks));
+ipcMain.handle('dj-energy',async(_e,file)=>{
+ if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;
+ try{file=djPath(file);const p=await probe(file);if(!p.hasAudio||!Number.isFinite(p.duration)||p.duration<=0||p.duration>900)throw Error('Energy analysis supports local tracks up to 15 minutes.');
+ const r=await run(['-hide_banner','-loglevel','error','-nostdin','-protocol_whitelist','file,pipe','-i',file,'-t','900','-vn','-ac','1','-ar','8000','-f','f32le','pipe:1']);
+ if(r.code!==0||!r.stdout.length)throw Error('Could not decode track energy.');
+ const samples=new Float32Array(Math.floor(r.stdout.length/4));for(let i=0;i<samples.length;i++)samples[i]=r.stdout.readFloatLE(i*4);
+ return djProduction.energyProfile(samples,8000);
+ }finally{djBusy=false;}
+});
+ipcMain.handle('dj-recommend',(_e,p,bpm,anchor,needed)=>{
+ if(!p||!Array.isArray(p.sections)||p.sections.length>120||!Array.isArray(p.drops)||p.drops.length>8)throw Error('Invalid energy analysis.');
+ return djProduction.recommendCues(p,bpm,anchor,needed);
+});
+ipcMain.handle('dj-arrange',(_e,style,bpm,tracks,bars)=>djProduction.makeArrangement(style,bpm,tracks,bars));
 ipcMain.handle('dj-pitch-match',(_e,a,b)=>djProduction.pitchMatch(a,b));
 ipcMain.handle('dj-render',async(_e,job)=>{
  if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp,intermediate;
