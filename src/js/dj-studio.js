@@ -1,12 +1,12 @@
 import {store,makeAudioClip,trackLocked} from './store.js';
 import {el,toast,mediaUrl,fmtTime} from './util.js';
-import {crossfade,syncRate,loopEnd,nearestBeat,alignBeat} from './dj-math.mjs';
+import {routedGains,syncRate,loopEnd,nearestBeat,alignBeat,beatGrid,waveformWindow,clipCue} from './dj-math.mjs';
 
 export async function djStudio({modal,library,preview}){
   preview.pause();
   const project=store.project, placement=preview.time;
   let ctx, master, limiter, analyser, capture, decks=[], raf=0, closed=false, busy=false, recording=null, saved=null, saving=null, recTimer=0;
-  const status=el('p',{class:'hint',role:'status'},'Load two audio files from your library. All mixing happens on this computer.');
+  const status=el('p',{class:'hint',role:'status'},'Load up to four local audio files or stems. All mixing happens on this computer.');
   const btn=(label,fn,primary=false)=>el('button',{class:'btn small'+(primary?' primary':''),type:'button',onclick:()=>Promise.resolve().then(fn).catch(e=>report(e?.message||e))},label);
   const report=msg=>{status.textContent=String(msg);};
   const candidates=()=>store.media.filter(m=>m.kind==='audio'&&m.status==='ready'&&!m.offline);
@@ -14,16 +14,27 @@ export async function djStudio({modal,library,preview}){
   function audioParam(param,value){param.setTargetAtTime(value,ctx.currentTime,.015);}
   const refresh=()=>{for(const d of decks){const value=d.media?.id||'';d.select.replaceChildren(el('option',{value:''},'Select audio…'),...candidates().map(m=>el('option',{value:m.id},m.name)));d.select.value=value;}};
   async function resume(){if(closed)throw Error('DJ Studio is closed.');if(ctx.state==='suspended')await ctx.resume();}
-  function applyCross(){const gains=crossfade(Number(fader.input.value));decks.forEach((d,i)=>audioParam(d.cross.gain,gains[i]));}
+  function applyCross(){if(!fader)return;const gains=routedGains(Number(fader.input.value),decks.map(d=>d.route.value),decks.map(d=>d.muted),decks.map(d=>d.solo));decks.forEach((d,i)=>audioParam(d.cross.gain,gains[i]));}
   function tempo(d,r){if(!Number.isFinite(r)||r<.5||r>2)throw Error('Tempo must be between 50% and 200%.');d.audio.playbackRate=r;d.rate.input.value=String(r);d.rate.input.dispatchEvent(new Event('input'));}
   function seek(d,t){if(!d.media||!Number.isFinite(d.audio.duration))return;d.audio.currentTime=Math.max(0,Math.min(d.audio.duration-.01,t));}
+  const cueKey='snowcut.dj.cues.v1';
+  function readCues(){try{const x=JSON.parse(localStorage.getItem(cueKey)||'[]');return Array.isArray(x)?x:[];}catch{return [];}}
+  function recall(d){const row=readCues().find(x=>x.path===d.media?.path&&x.duration===d.media.duration);if(row&&Array.isArray(row.cues))d.cues=Array.from({length:4},(_,i)=>clipCue(row.cues[i],d.media.duration));paintCues(d);}
+  function paintCues(d){d.cueButtons.forEach((b,i)=>{const set=d.cues[i]!==null;b.textContent='Cue '+(i+1)+(set?' '+fmtTime(d.cues[i]):'');b.setAttribute('aria-pressed',String(set));});}
+  function persist(d){if(!d.media)return;try{const rows=readCues().filter(x=>x.path!==d.media.path);rows.push({path:d.media.path,duration:d.media.duration,cues:[...d.cues]});localStorage.setItem(cueKey,JSON.stringify(rows.slice(-100)));}catch{}}
+  function setGrid(d){const dur=d.audio.duration,bpm=Number(d.bpm.value),anchor=Number(d.anchor.value);const beats=beatGrid(bpm,anchor,dur);if(!beats.length)throw Error('Enter valid BPM and an anchor within the track.');d.beats=beats;d.gridEdited=true;report('Deck '+d.name+' beat grid updated.');}
+  function drawWave(d){const c=d.zoomWave,g=c.getContext('2d'),w=c.width,h=c.height,dur=d.audio.duration,win=waveformWindow(d.audio.currentTime,dur,Number(d.zoom.value));g.clearRect(0,0,w,h);g.fillStyle='#111923';g.fillRect(0,0,w,h);if(!win)return;d.window=win;if(d.waveImage?.complete&&d.waveImage.naturalWidth){const img=d.waveImage;g.drawImage(img,win.start/dur*img.naturalWidth,0,win.length/dur*img.naturalWidth,img.naturalHeight,0,0,w,h);}
+    const x=t=>(t-win.start)/win.length*w;g.strokeStyle='#5598d3';g.lineWidth=1;for(const b of d.beats){if(b<win.start)continue;if(b>win.end)break;g.beginPath();g.moveTo(x(b),0);g.lineTo(x(b),h);g.stroke();}
+    g.strokeStyle='#f2ba6a';for(const t of d.cues){if(t===null||t<win.start||t>win.end)continue;g.beginPath();g.moveTo(x(t),0);g.lineTo(x(t),h);g.stroke();}
+    g.strokeStyle='#ffffff';g.lineWidth=2;g.beginPath();g.moveTo(x(d.audio.currentTime),0);g.lineTo(x(d.audio.currentTime),h);g.stroke();
+  }
   async function load(d,m){
     if(!m||closed)return;
     const token=++d.token;
-    d.audio.pause();d.loop=null;d.cues=[null,null,null,null];d.media=m;d.select.value=m.id;d.audio.src=mediaUrl(m.proxy||m.path);d.audio.load();d.wave.style.backgroundImage=m.wave?'url("'+m.wave+'")':'';
-    tempo(d,1);d.title.textContent=m.name;d.bpm.value=m.bpm||'';d.beats=m.beats||[];d.cueButtons.forEach((b,i)=>{b.textContent='Cue '+(i+1);b.setAttribute('aria-pressed','false');});
+    d.audio.pause();d.loop=null;d.cues=[null,null,null,null];d.media=m;d.select.value=m.id;d.audio.src=mediaUrl(m.proxy||m.path);d.audio.load();d.wave.style.backgroundImage=m.wave?'url("'+m.wave+'")':'';d.waveImage=m.wave?new Image():null;if(d.waveImage)d.waveImage.src=m.wave;d.gridEdited=false;d.anchor.value=0;
+    tempo(d,1);d.title.textContent=m.name;d.bpm.value=m.bpm||'';d.beats=m.beats||[];d.anchor.value=Number((d.beats[0]||0).toFixed(3));recall(d);
     report('Loaded '+m.name+'. Analyzing beat grid…');
-    try{const r=m.bpm&&m.beats?m:await window.snow.beats(m.path);if(closed||token!==d.token)return;d.bpm.value=r.bpm||'';d.beats=Array.isArray(r.beats)?r.beats:[];report(r.bpm?'Estimated '+r.bpm+' BPM. Verify beat alignment by ear.':'No reliable BPM found. Enter BPM manually.');}
+    try{const r=m.bpm&&m.beats?m:await window.snow.beats(m.path);if(closed||token!==d.token||d.gridEdited)return;d.bpm.value=r.bpm||'';d.beats=Array.isArray(r.beats)?r.beats:[];d.anchor.value=Number((d.beats[0]||0).toFixed(3));report(r.bpm?'Estimated '+r.bpm+' BPM. Verify beat alignment by ear.':'No reliable BPM found. Enter BPM manually.');}
     catch(e){if(!closed&&token===d.token)report('Beat analysis unavailable. Enter BPM manually.');}
   }
   async function importDeck(d){
@@ -42,8 +53,14 @@ export async function djStudio({modal,library,preview}){
     const source=ctx.createMediaElementSource(audio),low=ctx.createBiquadFilter(),mid=ctx.createBiquadFilter(),high=ctx.createBiquadFilter(),gain=ctx.createGain(),cross=ctx.createGain();
     low.type='lowshelf';low.frequency.value=180;mid.type='peaking';mid.frequency.value=1100;mid.Q.value=.8;high.type='highshelf';high.frequency.value=5000;
     const filter=ctx.createBiquadFilter();filter.type='lowpass';filter.frequency.value=20000;const hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=20;source.connect(low).connect(mid).connect(high).connect(filter).connect(hp).connect(gain).connect(cross).connect(master);const delay=ctx.createDelay(1),wet=ctx.createGain(),feedback=ctx.createGain();delay.delayTime.value=.25;feedback.gain.value=.25;wet.gain.value=0;gain.connect(delay);delay.connect(feedback).connect(delay);delay.connect(wet).connect(cross);
-    const d={name,audio,source,low,mid,high,gain,cross,media:null,beats:[],token:0,cues:[null,null,null,null],loop:null};
-    d.select=el('select',{class:'field','aria-label':'Deck '+name+' audio'});d.select.onchange=()=>{const m=candidates().find(x=>x.id===d.select.value);if(m)load(d,m).catch(e=>report(e.message));else{audio.pause();audio.removeAttribute('src');audio.load();d.token++;d.media=null;d.beats=[];d.bpm.value='';d.title.textContent='No track loaded';d.wave.style.backgroundImage='';d.loop=null;d.cues.fill(null);d.cueButtons.forEach((b,i)=>{b.textContent='Cue '+(i+1);b.setAttribute('aria-pressed','false');});}};
+    const d={name,audio,source,low,mid,high,gain,cross,media:null,beats:[],token:0,cues:[null,null,null,null],loop:null,muted:false,solo:false};
+    d.route=el('select',{class:'field','aria-label':'Deck '+name+' crossfader assignment'},el('option',{value:'left'},'Left'),el('option',{value:'right'},'Right'),el('option',{value:'thru'},'Thru'));
+    d.route.value=['A','C'].includes(name)?'left':'right';d.route.onchange=applyCross;
+    const toggle=(label,key)=>{const b=btn(label,()=>{d[key]=!d[key];b.setAttribute('aria-pressed',String(d[key]));applyCross();});b.setAttribute('aria-pressed','false');return b;};
+    d.zoomWave=el('canvas',{class:'dj-zoom-wave',width:480,height:64,'aria-label':'Deck '+name+' scrolling waveform'});d.zoomWave.onclick=e=>{if(!d.window)return;const r=d.zoomWave.getBoundingClientRect();seek(d,d.window.start+(e.clientX-r.left)/r.width*d.window.length);};
+    d.zoom=el('select',{class:'field','aria-label':'Deck '+name+' waveform zoom'},...[4,8,16,32].map(n=>el('option',{value:n},n+' seconds')));d.zoom.value='8';
+    d.anchor=el('input',{class:'field',type:'number',min:0,max:3600,step:.001,value:0,'aria-label':'Deck '+name+' beat anchor'});
+    d.select=el('select',{class:'field','aria-label':'Deck '+name+' audio'});d.select.onchange=()=>{const m=candidates().find(x=>x.id===d.select.value);if(m)load(d,m).catch(e=>report(e.message));else{audio.pause();audio.removeAttribute('src');audio.load();d.token++;d.media=null;d.beats=[];d.bpm.value='';d.title.textContent='No track loaded';d.wave.style.backgroundImage='';d.waveImage=null;d.window=null;d.loop=null;d.cues.fill(null);d.cueButtons.forEach((b,i)=>{b.textContent='Cue '+(i+1);b.setAttribute('aria-pressed','false');});}};
     d.title=el('strong',{class:'dj-track'},'No track loaded');d.wave=el('div',{class:'dj-source-wave'});d.wave.onclick=e=>{const rect=d.wave.getBoundingClientRect();seek(d,(e.clientX-rect.left)/rect.width*d.audio.duration);};
     d.clock=el('output',{},'00:00 / 00:00');
     d.position=el('input',{type:'range',min:0,max:1,step:.01,value:0,'aria-label':'Deck '+name+' position'});d.position.oninput=()=>seek(d,Number(d.position.value));
@@ -51,17 +68,17 @@ export async function djStudio({modal,library,preview}){
     d.rate=level('Tempo',.5,2,.001,1,v=>{audio.playbackRate=v;});
     const trim=level('Gain',0,1.5,.01,.8,v=>audioParam(gain.gain,v));gain.gain.value=.8;
     const eq=[['Low',low],['Mid',mid],['High',high]].map(([label,node])=>level(label+' EQ (dB)',-24,12,1,0,v=>audioParam(node.gain,v)).view);
-    d.cueButtons=Array.from({length:4},(_,i)=>{const b=btn('Cue '+(i+1),()=>{if(!d.media)return;if(d.cues[i]===null){d.cues[i]=audio.currentTime;b.textContent='Cue '+(i+1)+' '+fmtTime(d.cues[i]);b.setAttribute('aria-pressed','true');}else seek(d,d.cues[i]);});b.oncontextmenu=e=>{e.preventDefault();d.cues[i]=null;b.textContent='Cue '+(i+1);b.setAttribute('aria-pressed','false');};return b;});
+    d.cueButtons=Array.from({length:4},(_,i)=>{const b=btn('Cue '+(i+1),()=>{if(!d.media)return;if(d.cues[i]===null){d.cues[i]=audio.currentTime;paintCues(d);persist(d);}else seek(d,d.cues[i]);});b.oncontextmenu=e=>{e.preventDefault();d.cues[i]=null;paintCues(d);persist(d);};return b;});
     audio.onerror=()=>{if(d.media&&!closed)report('Deck '+name+' cannot decode this file. Try WAV or MP3.');};
     const loop=beats=>{const start=nearestBeat(audio.currentTime,d.beats),end=loopEnd(start,Number(d.bpm.value),beats,audio.duration);if(end===null)throw Error('Enter valid BPM and leave enough song remaining for this loop.');d.loop={start,end};seek(d,start);report('Deck '+name+': '+beats+'-beat loop.');};
-    d.view=el('section',{class:'dj-deck'},el('h4',{},'DECK '+name),d.select,el('div',{class:'btn-row'},btn('Import audio…',()=>importDeck(d)),btn('Separate stems',()=>stems(d))),d.title,d.wave,d.clock,d.position,
+    d.view=el('section',{class:'dj-deck'},el('h4',{},'DECK '+name),d.select,el('div',{class:'btn-row'},btn('Import audio…',()=>importDeck(d)),btn('Separate stems',()=>stems(d))),d.title,d.wave,d.zoomWave,d.zoom,d.clock,d.position,el('div',{class:'btn-row'},d.route,toggle('Mute','muted'),toggle('Solo','solo')),
       el('div',{class:'btn-row'},btn('Play / pause',async()=>{if(!d.media)throw Error('Load audio first.');await resume();if(audio.paused)await audio.play();else audio.pause();},true),btn('Stop',()=>{audio.pause();seek(d,0);}),btn('−20 ms',()=>seek(d,audio.currentTime-.02)),btn('+20 ms',()=>seek(d,audio.currentTime+.02))),
-      el('label',{class:'dj-control'},'Estimated / manual BPM',d.bpm),d.rate.view,trim.view,...eq,level('Low-pass Hz',100,20000,50,20000,v=>audioParam(filter.frequency,v)).view,level('High-pass Hz',20,5000,10,20,v=>audioParam(hp.frequency,v)).view,level('Echo mix',0,.7,.01,0,v=>audioParam(wet.gain,v)).view,
-      el('div',{class:'btn-row'},...d.cueButtons),btn('Clear cues',()=>{d.cues.fill(null);d.cueButtons.forEach((b,i)=>{b.textContent='Cue '+(i+1);b.setAttribute('aria-pressed','false');});}),
+      el('label',{class:'dj-control'},'Estimated / manual BPM',d.bpm),el('label',{class:'dj-control'},'Beat anchor (source seconds)',d.anchor),el('div',{class:'btn-row'},btn('Set anchor here',()=>{d.anchor.value=audio.currentTime.toFixed(3);setGrid(d);}),btn('Apply grid',()=>setGrid(d)),btn('Half BPM',()=>{d.bpm.value=Number(d.bpm.value)/2;setGrid(d);}),btn('Double BPM',()=>{d.bpm.value=Number(d.bpm.value)*2;setGrid(d);})),d.rate.view,trim.view,...eq,level('Low-pass Hz',100,20000,50,20000,v=>audioParam(filter.frequency,v)).view,level('High-pass Hz',20,5000,10,20,v=>audioParam(hp.frequency,v)).view,level('Echo mix',0,.7,.01,0,v=>audioParam(wet.gain,v)).view,
+      el('div',{class:'btn-row'},...d.cueButtons),btn('Clear cues',()=>{d.cues.fill(null);paintCues(d);persist(d);}),
       el('div',{class:'btn-row'},...[1,2,4,8,16].map(n=>btn(n+' beat',()=>loop(n))),btn('Loop off',()=>{d.loop=null;report('Loop disabled.');})));
     return d;
   }
-  let fader, meter, recButton, addButton;
+  let fader, meter, recButton, addButton, leader, follower;
   async function finish(){
     if(saving)return saving;if(!recording)return;
     const r=recording;recording=null;clearTimeout(recTimer);recButton.disabled=true;
@@ -82,25 +99,25 @@ export async function djStudio({modal,library,preview}){
     rec.start(1000);recording=r;recButton.textContent='Stop & save';report('Recording master stereo output. Maximum 10 minutes per take.');recTimer=setTimeout(()=>finish().catch(e=>report(e.message)),600000);
   }
   function sync(){
-    const [a,b]=decks;if(!a.media||!b.media)throw Error('Load both decks first.');
+    const [a,b]=[decks[Number(leader.value)],decks[Number(follower.value)]];if(a===b||!a.media||!b.media)throw Error('Choose two different loaded decks.');
     const rate=syncRate(Number(a.bpm.value),Number(b.bpm.value),a.audio.playbackRate);if(rate===null)throw Error('Enter valid BPM values with a compatible tempo range.');
-    tempo(b,rate);report('Deck B tempo matched to A at '+(Number(a.bpm.value)*a.audio.playbackRate).toFixed(1)+' BPM. Align downbeats manually with cue and nudge.');
+    tempo(b,rate);report('Deck '+b.name+' tempo matched to '+a.name+' at '+(Number(a.bpm.value)*a.audio.playbackRate).toFixed(1)+' BPM. Align downbeats manually with cue and nudge.');
   }
-  function align(){const [a,b]=decks;sync();const t=alignBeat(a.audio.currentTime,b.audio.currentTime,a.beats,b.beats,Number(a.bpm.value),Number(b.bpm.value),b.audio.duration);if(t===null)throw Error('Analyze both tracks to get a beat grid.');b.loop=null;seek(b,t);report('Deck B aligned to estimated beat phase. Verify by ear; bar downbeats are not detected.');}
+  function align(){sync();const [a,b]=[decks[Number(leader.value)],decks[Number(follower.value)]];const t=alignBeat(a.audio.currentTime,b.audio.currentTime,a.beats,b.beats,Number(a.bpm.value),Number(b.bpm.value),b.audio.duration);if(t===null)throw Error('Analyze both tracks to get a beat grid.');b.loop=null;seek(b,t);report('Deck '+b.name+' aligned to estimated beat phase. Verify by ear; bar downbeats are not detected.');}
   function addMix(){
     if(!saved||store.project!==project||trackLocked(project,'music'))throw Error('Unlock Music or return to the original project.');
     const c=makeAudioClip(saved,placement);c.fadeIn=0;c.fadeOut=0;if(!store.update(p=>p.music.push(c)))throw Error('Could not add mix.');store.select({track:'music',id:c.id});toast('DJ mix added at '+fmtTime(placement),'ok');
   }
   try{
     ctx=new AudioContext();master=ctx.createGain();master.gain.value=.85;limiter=ctx.createDynamicsCompressor();limiter.threshold.value=-3;limiter.knee.value=0;limiter.ratio.value=20;limiter.attack.value=.003;limiter.release.value=.1;analyser=ctx.createAnalyser();analyser.fftSize=1024;capture=ctx.createMediaStreamDestination();master.connect(limiter).connect(analyser);analyser.connect(ctx.destination);analyser.connect(capture);
-    decks=[makeDeck('A'),makeDeck('B')];
-    fader=level('Crossfader A ↔ B',0,1,.01,.5,applyCross);applyCross();
+    decks=['A','B','C','D'].map(makeDeck);leader=el('select',{class:'field','aria-label':'Sync leader'},...decks.map((d,i)=>el('option',{value:i},d.name)));follower=el('select',{class:'field','aria-label':'Sync follower'},...decks.map((d,i)=>el('option',{value:i},d.name)));follower.value='1';
+    fader=level('Crossfader left ↔ right',0,1,.01,.5,applyCross);applyCross();
     meter=el('meter',{min:0,max:1,low:.5,high:.85,optimum:.2,value:0,'aria-label':'Master peak level',class:'dj-meter'});
     const samples=new Float32Array(analyser.fftSize);
-    const draw=()=>{for(const d of decks){const dur=d.audio.duration;if(Number.isFinite(dur)){d.position.max=String(dur);if(document.activeElement!==d.position)d.position.value=String(d.audio.currentTime);d.clock.textContent=fmtTime(d.audio.currentTime)+' / '+fmtTime(dur);if(d.loop&&!d.audio.paused&&d.audio.currentTime>=d.loop.end)seek(d,d.loop.start);}}analyser.getFloatTimeDomainData(samples);let peak=0;for(const v of samples)peak=Math.max(peak,Math.abs(v));meter.value=Math.min(peak,1);raf=requestAnimationFrame(draw);};
+    let lastWave=0;const draw=(now=0)=>{for(const d of decks){const dur=d.audio.duration;if(Number.isFinite(dur)){d.position.max=String(dur);if(document.activeElement!==d.position)d.position.value=String(d.audio.currentTime);d.clock.textContent=fmtTime(d.audio.currentTime)+' / '+fmtTime(dur);if(d.loop&&!d.audio.paused&&d.audio.currentTime>=d.loop.end)seek(d,d.loop.start);}if(now-lastWave>=40)drawWave(d);}if(now-lastWave>=40)lastWave=now;analyser.getFloatTimeDomainData(samples);let peak=0;for(const v of samples)peak=Math.max(peak,Math.abs(v));meter.value=Math.min(peak,1);raf=requestAnimationFrame(draw);};
     recButton=btn('Record mix',record,true);addButton=btn('Add saved mix to Music',addMix,true);addButton.disabled=true;
     refresh();draw();
-    await modal({title:'SnowCut DJ Studio · Offline',width:1080,body:()=>el('div',{class:'dj-studio'},el('div',{class:'dj-decks'},...decks.map(d=>d.view)),el('div',{class:'dj-master'},fader.view,el('label',{class:'dj-control'},'Master peak',meter),level('Master gain',0,1,.01,.85,v=>audioParam(master.gain,v)).view,el('div',{class:'btn-row'},btn('Sync B to A (BPM)',sync),btn('Align beat phase',align),btn('Play both',async()=>{if(!decks.every(d=>d.media))throw Error('Load both decks first.');await resume();await Promise.all(decks.map(d=>d.audio.play()));}),btn('Pause both',()=>decks.forEach(d=>d.audio.pause())),recButton,addButton)),status,el('p',{class:'hint'},'BPM sync preserves pitch but can align estimated beat phase, not musical downbeats or keys. Cues are session-only; loops are approximate. Closing saves any active recording to disk.'))});
+    await modal({title:'SnowCut DJ Studio · Offline',width:1080,body:()=>el('div',{class:'dj-studio'},el('div',{class:'dj-decks'},...decks.map(d=>d.view)),el('div',{class:'dj-master'},fader.view,el('label',{class:'dj-control'},'Master peak',meter),level('Master gain',0,1,.01,.85,v=>audioParam(master.gain,v)).view,el('div',{class:'btn-row'},el('label',{class:'dj-control'},'Leader',leader),el('label',{class:'dj-control'},'Follower',follower),btn('Sync follower BPM',sync),btn('Align beat phase',align),btn('Play loaded decks',async()=>{const loaded=decks.filter(d=>d.media);if(!loaded.length)throw Error('Load at least one deck.');await resume();await Promise.all(loaded.map(d=>d.audio.play()));}),btn('Pause all',()=>decks.forEach(d=>d.audio.pause())),recButton,addButton)),status,el('p',{class:'hint'},'BPM sync preserves pitch but can align estimated beat phase, not musical downbeats or keys. Hot cues are stored locally by source path; manual beat grids and loops assume a constant tempo. Closing saves any active recording to disk.'))});
   }finally{
     closed=true;cancelAnimationFrame(raf);clearTimeout(recTimer);
     try{if(recording||saving)await finish();}catch(e){toast('DJ recording could not be saved: '+e.message,'error');}

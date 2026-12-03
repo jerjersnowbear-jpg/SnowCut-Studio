@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {crossfade,syncRate,loopEnd,nearestBeat,alignBeat} from '../src/js/dj-math.mjs';
+import {crossfade,syncRate,loopEnd,nearestBeat,alignBeat,routedGains,beatGrid,waveformWindow,clipCue} from '../src/js/dj-math.mjs';
 assert.deepEqual(crossfade(0),[1,0]);
 assert.ok(Math.abs(crossfade(1)[0])<1e-10);
 for(let i=0;i<=100;i++){const [a,b]=crossfade(i/100);assert.ok(Math.abs(a*a+b*b-1)<1e-10);}
@@ -11,3 +11,12 @@ console.log('DJ math tests passed');
 
 assert.equal(alignBeat(2.25,3.01,[0],[0],120,120,10),3.25);
 assert.equal(alignBeat(0,0,[],[],120,120,10),null);
+
+assert.deepEqual(routedGains(0,['left','right','thru'],[false,false,false],[false,false,false]),[1,0,1]);
+assert.deepEqual(routedGains(0,['left','right','thru'],[false,false,false],[false,false,true]),[0,0,1]);
+assert.deepEqual(routedGains(0,['left'],[true],[true]),[0]);
+assert.deepEqual(beatGrid(120,.25,2),[.25,.75,1.25,1.75]);
+assert.deepEqual(beatGrid(0,0,10),[]);
+assert.deepEqual(waveformWindow(99,100),{start:92,length:8,end:100});
+assert.deepEqual(waveformWindow(0,2),{start:0,length:2,end:2});
+assert.equal(clipCue(10,10),null);assert.equal(clipCue(0,10),0);
