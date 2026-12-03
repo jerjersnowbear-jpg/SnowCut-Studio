@@ -5,7 +5,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node test/plan-test.js && node test/plan-test2.js && node test/plan-test3.js && node test/services-test.js && node test/multitrack-test.js && node test/local-ai-test.js && node test/templates-test.js && node test/narration-test.js && node test/offline-test.js && node test/parity-test.js && node test/creator-pack-test.js && node test/workspace-test.js",
+    "test": "node test/plan-test.js && node test/plan-test2.js && node test/plan-test3.js && node test/services-test.js && node test/multitrack-test.js && node test/local-ai-test.js && node test/templates-test.js && node test/narration-test.js && node test/offline-test.js && node test/parity-test.js && node test/creator-pack-test.js && node test/workspace-test.js && node test/visual-edit-test.js",
     "dist": "electron-builder --win nsis portable --x64 --publish never"
   },
   "author": "Jeremy Snow",
