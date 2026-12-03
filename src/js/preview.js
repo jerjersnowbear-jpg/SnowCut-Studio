@@ -99,7 +99,10 @@ export class Preview {
     const stage = this.stage, oldCursor = stage.style.cursor, oldTouch = stage.style.touchAction;
     stage.style.cursor='move'; stage.style.touchAction='none';
     let drag = null, changed = false;
+    const project = store.project;
+    let unsubscribe = () => {};
     const cleanup = () => {
+      unsubscribe();
       stage.removeEventListener('pointerdown',down,true);
       stage.removeEventListener('pointermove',move,true);
       stage.removeEventListener('pointerup',end,true);
@@ -146,6 +149,7 @@ export class Preview {
     stage.addEventListener('pointercancel',end,true);
     window.addEventListener('keydown',escape,true);
     this.cancelImageMove=cleanup;
+    unsubscribe=store.on(()=>{if(store.project!==project||store.selection?.id!==id||trackLocked(store.project,track)||!store.findItem(track,id))cleanup();});
     toast('Drag the selected picture in the preview. Esc cancels move mode.');
   }
 
@@ -930,6 +934,7 @@ export class Preview {
     if (rec.media && rec.ready) [src, sw, sh] = [rec.media, rec.media.videoWidth, rec.media.videoHeight];
     else if (rec.img && rec.ready) [src, sw, sh] = [rec.img, rec.img.naturalWidth, rec.img.naturalHeight];
     if (!src) return null;
+    ({source:src,w:sw,h:sh}=this.croppedSource(rec,src,sw,sh,it.clip.crop));
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
