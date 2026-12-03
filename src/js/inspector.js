@@ -777,12 +777,13 @@ export class Inspector {
       el('div',{class:'btn-row'},el('button',{class:'btn small',onclick:()=>this.actions.pickReplacement?.(track,item.id)},'Replace media…'),
         el('button',{class:'btn small',onclick:()=>{store.update(p=>{const c=get(p);if(c)delete c.crop;});this.render();}},'Reset crop')),
       hint('Drag on the preview to position the selected media. Zoom out in Framing to make it smaller. Drop another image on this timeline clip to replace it; hold Shift to insert instead.'));
+    let paintCrop=()=>{};
     if(item.kind==='image'&&media?.path) {
       const image=el('img',{src:mediaUrl(media.path),alt:'Original image for crop',draggable:'false',style:{display:'block',width:'100%',height:'auto',pointerEvents:'none'}});
       const box=el('div',{style:{position:'absolute',border:'2px solid #55d6be',boxShadow:'0 0 0 999px rgba(0,0,0,.55)',pointerEvents:'none'}});
       const area=el('div',{title:'Drag a rectangle to crop the original image',style:{position:'relative',overflow:'hidden',cursor:'crosshair',touchAction:'none',userSelect:'none'}},image,box);
       const paint=q=>{box.style.left=(q.left*100)+'%';box.style.top=(q.top*100)+'%';box.style.width=((1-q.left-q.right)*100)+'%';box.style.height=((1-q.top-q.bottom)*100)+'%';};
-      paint(crop);
+      paintCrop=paint;paint(crop);
       let start=null;
       const point=e=>{const r=area.getBoundingClientRect();return [clamp((e.clientX-r.left)/Math.max(1,r.width),0,1),clamp((e.clientY-r.top)/Math.max(1,r.height),0,1)];};
       const selection=e=>{const [x,y]=point(e);return {left:Math.min(x,start[0]),top:Math.min(y,start[1]),right:1-Math.max(x,start[0]),bottom:1-Math.max(y,start[1])};};
@@ -792,7 +793,7 @@ export class Inspector {
       area.addEventListener('pointercancel',()=>{start=null;paint(crop);});
       section.append(hint('Drag a rectangle over the original photo to keep that area.'),area);
     }
-    const edge=(k,opposite)=>slider({label:'Crop '+k,min:0,max:Math.max(.001,.9-crop[opposite]),value:crop[k],fmt:pct,def:0,onInput:v=>{upd(p=>{const c=get(p);if(!c)return;const q=normalizeCrop(c.crop);q[k]=Math.min(v,.9-q[opposite]);c.crop=normalizeCrop(q);},'crop-'+item.id+'-'+k);}});
+    const edge=(k,opposite)=>slider({label:'Crop '+k,min:0,max:Math.max(.001,.9-crop[opposite]),value:crop[k],fmt:pct,def:0,onInput:v=>{upd(p=>{const c=get(p);if(!c)return;const q=normalizeCrop(c.crop);q[k]=Math.min(v,.9-q[opposite]);c.crop=normalizeCrop(q);paintCrop(c.crop);},'crop-'+item.id+'-'+k);}});
     section.append(edge('left','right'),edge('right','left'),edge('top','bottom'),edge('bottom','top'));
     return section;
   }
