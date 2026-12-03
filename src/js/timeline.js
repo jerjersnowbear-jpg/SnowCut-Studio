@@ -2,7 +2,8 @@
 // trim, reorder, snapping (edges, playhead, markers, beats), transitions,
 // template slots, volume curves, markers and multi-select.
 import { store, filmTiming, projectDuration, stackRows, trackSettings, trackLocked, aDur, ovDur, makeFilmClip, makeAudioClip, makeOverlay, fillSlot, makeMarker, makeSfxClip, TRANSITIONS } from './store.js';
-import { el, fmtTime, clamp, icon } from './util.js';
+import { el, fmtTime, clamp, icon, toast } from './util.js';
+import { replaceVisual } from './visual-edit.js';
 import { keyTimes, CAMERA_PROPS, OVERLAY_PROPS } from './keys.js';
 
 const TRACKS = [
@@ -814,6 +815,12 @@ export class Timeline {
   }
 
   // ------------------------------------------------------------ drop from library / desktop
+  replacementTarget(e, track) {
+    if (e.shiftKey || e.altKey || !['film','overlay'].includes(track)) return null;
+    const node = e.target.closest?.('.clip[data-id]');
+    const clip = node?.dataset.track === track ? store.findItem(track,node.dataset.id) : null;
+    return clip && ['image','video'].includes(clip.kind) ? node : null;
+  }
   onDragOver(e, track) {
     if(track==='film' && e.altKey && !e.target.closest?.('.k-slot')) track='overlay';
     const types = [...e.dataTransfer.types];
@@ -824,6 +831,15 @@ export class Timeline {
     const t = this.timeAt(e.clientX);
     let x = t;
     for (const s of this.lanes.film.querySelectorAll('.k-slot.drop')) s.classList.remove('drop');
+    this.clearReplacementHint();
+    const replace = this.replacementTarget(e, track);
+    if (replace) {
+      replace.style.outline = '3px solid #55d6be';
+      replace.style.outlineOffset = '-3px';
+      this.replaceHint = replace;
+      this.dropHint.style.display = 'none';
+      return;
+    }
     const slot = e.target.closest?.('.k-slot');
     if (slot) {
       slot.classList.add('drop');
@@ -841,18 +857,35 @@ export class Timeline {
     this.dropHint.style.height = `${lane.offsetHeight}px`;
     this.dropHint.style.transform = `translateX(${x * this.pps}px)`;
   }
+  clearReplacementHint() {
+    if (this.replaceHint) { this.replaceHint.style.outline = ''; this.replaceHint.style.outlineOffset = ''; this.replaceHint = null; }
+  }
   clearDropHint() {
+    this.clearReplacementHint();
     this.dropHint.style.display = 'none';
     for (const s of this.lanes.film.querySelectorAll('.k-slot.drop')) s.classList.remove('drop');
   }
   onDrop(e, track) {
     if(track==='film' && e.altKey && !e.target.closest?.('.k-slot')) track='overlay';
     const slotEl = e.target.closest?.('.k-slot');
+    const replaceEl = this.replacementTarget(e, track);
     this.clearDropHint();
     if (track === 'titles' || track === 'blur' || trackLocked(store.project,track)) return;
     e.preventDefault();
     const t = this.timeAt(e.clientX);
     const id = e.dataTransfer.getData('application/x-snowcut-media');
+    if (replaceEl) {
+      const target = { track, replace: replaceEl.dataset.id };
+      if (id) {
+        const m = store.mediaById(id), c = store.findItem(track,target.replace);
+        const next = replaceVisual(c,m,c ? ovDur(c) : 0);
+        if (!next) return toast('Use a photo or a video at least as long as this clip.','error');
+        if (store.update(p=>{const i=p[track].findIndex(x=>x.id===target.replace);if(i>=0)p[track][i]=next;})) store.select({track,id:target.replace});
+      } else if (e.dataTransfer.files.length) {
+        e.stopPropagation(); this.actions.importFiles?.([...e.dataTransfer.files],target);
+      }
+      return;
+    }
     if (slotEl) {
       if (id) this.fillSlotWith(slotEl.dataset.id, id);
       else if (e.dataTransfer.files.length) {
