@@ -7,7 +7,9 @@ import { Compositor, placeRect, motionWindow, applyWindow } from './gl.js';
 import { bakeLut, isIdentity, parseCube, lutKey } from './looks.js';
 import { letterboxBar } from './looks.js';
 import { drawFrame, frameNeeded, drawTitle, drawTitleCard, titleAlpha, titleOffset, drawCredits, typeRate, titleChars, watermarkRect } from './overlays.js';
-import { mediaUrl } from './util.js';
+import { mediaUrl, toast } from './util.js';
+import { cropPixels } from './visual-edit.js';
+import { trackLocked } from './store.js';
 import { keyAt, cameraWindow, pipAt, presetStages } from './keys.js';
 import { resolveInput } from './colorin.js';
 import { drawMaskShape, fxImage } from './fxart.js';
@@ -79,6 +81,87 @@ export class Preview {
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
+  }
+
+  // Opt-in direct positioning, so normal playback and privacy tools keep their gestures.
+  startImageMove(track,id) {
+    this.cancelImageMove?.();
+    const clip = store.findItem(track,id);
+    if (!clip || !['image','video'].includes(clip.kind) || trackLocked(store.project,track)) return;
+    if (track==='overlay' && clip.mode==='pip' && ['x','y','w'].some(k=>clip.keys?.[k]?.length)) return toast('Remove PiP position keyframes before dragging.','error');
+    const m = store.mediaById(clip.mediaId);
+    if (!m?.width || !m?.height) return toast('Media dimensions are not ready.','error');
+    const t = track==='film' ? filmTiming(store.project.film).items.find(x=>x.clip.id===id)?.start : clip.start;
+    if (!Number.isFinite(t)) return;
+    const d = track==='film' ? filmTiming(store.project.film).items.find(x=>x.clip.id===id)?.dur : ovDur(clip);
+    this.pause();
+    if (this.time<t || this.time>=t+d) this.seek(t+Math.min(.05,d/2));
+    const stage = this.stage, oldCursor = stage.style.cursor, oldTouch = stage.style.touchAction;
+    stage.style.cursor='move'; stage.style.touchAction='none';
+    let drag = null, changed = false;
+    const cleanup = () => {
+      stage.removeEventListener('pointerdown',down,true);
+      stage.removeEventListener('pointermove',move,true);
+      stage.removeEventListener('pointerup',end,true);
+      stage.removeEventListener('pointercancel',end,true);
+      window.removeEventListener('keydown',escape,true);
+      stage.style.cursor=oldCursor;stage.style.touchAction=oldTouch;
+      if (drag && stage.hasPointerCapture(drag.pid)) stage.releasePointerCapture(drag.pid);
+      this.cancelImageMove=null;
+    };
+    const escape=e=>{if(e.key==='Escape'){e.preventDefault();cleanup();}};
+    const down=e=>{
+      if(e.button!==0 || store.selection?.id!==id || trackLocked(store.project,track)) return;
+      e.preventDefault();e.stopImmediatePropagation();
+      const c=store.findItem(track,id);if(!c)return cleanup();
+      const p=cropPixels(c.crop,m.width,m.height);
+      const fit=c.fit==='blur'?'fit':c.fit;
+      const r=placeRect(p.w,p.h,this.W,this.H,fit,c.frame);
+      const pip=track==='overlay'&&c.mode==='pip';
+      const box=pip?pipBox(c,p.w,p.h,this.W,this.H):null;
+      drag={pid:e.pointerId,x:e.clientX,y:e.clientY,r:pip?[box.x/this.W,box.y/this.H,box.w/this.W,box.h/this.H]:r,pip};
+      stage.setPointerCapture(e.pointerId);
+    };
+    const move=e=>{
+      if(!drag||e.pointerId!==drag.pid)return;
+      e.preventDefault();e.stopImmediatePropagation();
+      if(store.selection?.id!==id||trackLocked(store.project,track)||!store.findItem(track,id))return cleanup();
+      const bounds=stage.getBoundingClientRect();
+      if(!bounds.width||!bounds.height)return;
+      const dx=(e.clientX-drag.x)/bounds.width,dy=(e.clientY-drag.y)/bounds.height;
+      if(!changed&&Math.hypot(dx,dy)<.003)return;
+      if(!changed){store.checkpoint();changed=true;}
+      const [x,y,w,h]=drag.r;
+      store.update(p=>{
+        const c=p[track].find(z=>z.id===id);if(!c)return;
+        if(drag.pip)c.pip={...c.pip,x:Math.max(0,Math.min(1-w,x+dx)),y:Math.max(0,Math.min(1-h,y+dy))};
+        else c.frame={...c.frame,freeX:Math.max(.002-w,Math.min(.998,x+dx)),freeY:Math.max(.002-h,Math.min(.998,y+dy))};
+      },{history:false,source:'timeline'});
+      this.needsRender=true;
+    };
+    const end=e=>{if(drag&&e.pointerId===drag.pid){e.preventDefault();e.stopImmediatePropagation();cleanup();store.dropCheckpointIfUnchanged();}};
+    stage.addEventListener('pointerdown',down,true);
+    stage.addEventListener('pointermove',move,true);
+    stage.addEventListener('pointerup',end,true);
+    stage.addEventListener('pointercancel',end,true);
+    window.addEventListener('keydown',escape,true);
+    this.cancelImageMove=cleanup;
+    toast('Drag the selected picture in the preview. Esc cancels move mode.');
+  }
+
+  croppedSource(rec,source,w,h,crop) {
+    if(!source||!w||!h||!crop)return {source,w,h};
+    const q=cropPixels(crop,w,h);
+    if(q.x===0&&q.y===0&&q.w===w&&q.h===h)return {source,w,h};
+    const canvas=rec.cropCanvas||(rec.cropCanvas=document.createElement('canvas'));
+    const scale=Math.min(1,4096/Math.max(q.w,q.h));
+    const cw=Math.max(1,Math.round(q.w*scale)),ch=Math.max(1,Math.round(q.h*scale));
+    const sig=[q.x,q.y,q.w,q.h,cw,ch].join(':');
+    if(rec.img&&rec.cropSig===sig)return {source:canvas,w:q.w,h:q.h};
+    if(canvas.width!==cw)canvas.width=cw;if(canvas.height!==ch)canvas.height=ch;
+    const g=canvas.getContext('2d');g.clearRect(0,0,cw,ch);
+    g.drawImage(source,q.x,q.y,q.w,q.h,0,0,cw,ch);rec.cropSig=sig;
+    return {source:canvas,w:q.w,h:q.h};
   }
 
   onTime(fn) {
@@ -573,6 +656,7 @@ export class Preview {
       if (r.media && r.ready) [source, w, h] = [r.media, r.media.videoWidth, r.media.videoHeight];
       else if (r.img && r.ready) [source, w, h] = [r.img, r.img.naturalWidth, r.img.naturalHeight];
       else if (r.canvas) [source, w, h] = [r.canvas, W, H];
+      ({source,w,h}=this.croppedSource(r,source,w,h,c.crop));
       const card = c.kind === 'title' || c.kind === 'slot';
       const fit = card ? 'fill' : c.fit === 'blur' ? 'fit' : c.fit;
       let rect = placeRect(w, h, W, H, fit, card ? null : c.frame);
@@ -611,6 +695,7 @@ export class Preview {
       if (rec.media && rec.ready) [source, w, h] = [rec.media, rec.media.videoWidth, rec.media.videoHeight];
       else if (rec.img && rec.ready) [source, w, h] = [rec.img, rec.img.naturalWidth, rec.img.naturalHeight];
       if (!source || !w) continue;
+      ({source,w,h}=this.croppedSource(rec,source,w,h,o.crop));
       const local = time - o.start;
       let fade = 1;
       const fi = Math.min(o.fadeIn || 0, d / 2);
@@ -631,7 +716,7 @@ export class Preview {
         overlays.push({ source, slot: `ov_${o.id}`, outer, inner, edge: hexRgba(o.border?.color, b > 0 ? 1 : 0), opacity, lut, key, mask });
       } else {
         const mask = o.mask ? { source: this.maskCanvas(o, W, H), mode: 'frame' } : null;
-        overlays.push({ source, slot: `ov_${o.id}`, outer: [0, 0, 1, 1], inner: placeRect(w, h, W, H, o.fit, o.frame), edge: [0, 0, 0, m.alpha ? 0 : 1], opacity, lut, key, mask, blendMode:o.blendMode||'normal' });
+        overlays.push({ source, slot: `ov_${o.id}`, outer: [0, 0, 1, 1], inner: placeRect(w, h, W, H, o.fit, o.frame), edge: [0, 0, 0, (m.alpha || Number.isFinite(o.frame?.freeX) || Number.isFinite(o.frame?.freeY)) ? 0 : 1], opacity, lut, key, mask, blendMode:o.blendMode||'normal' });
       }
     }
     if (leak && leak.alpha > 0) {
