@@ -13,3 +13,11 @@ assert.equal(replaceVisual(old,{id:'short',kind:'video',duration:1},2.5),null);
 assert.equal(replaceVisual(old,{id:'audio',kind:'audio'},2.5),null);
 assert.equal(replaceVisual(old,{id:'old',kind:'image'},2.5),old);
 console.log('Crop bounds and duration-preserving replacement verified.');
+
+const {buildPlan}=require('../shared/render-plan');
+const plan=buildPlan({width:320,height:180,fps:24,clips:[{kind:'image',path:'base.png',srcW:320,srcH:180,dur:1,fit:'fit',frame:{zoom:.8,freeX:.1,freeY:.1},crop:{left:.1,top:.1,right:.1,bottom:.1}}],overlays:[{kind:'image',path:'overlay.png',srcW:200,srcH:100,dur:1,start:0,fit:'fit',mode:'full',frame:{zoom:.5,freeX:.35,freeY:.4},crop:{left:.1,top:.1,right:.2,bottom:.1}},{kind:'image',path:'overlay.png',srcW:200,srcH:100,dur:1,start:0,mode:'pip',box:{x:8,y:8,w:70,h:40},crop:{left:.1,top:.1,right:.2,bottom:.1}}],audio:{},output:{path:'result.mp4'}});
+assert.ok(plan.filter.includes('crop=256:144:32:18:exact=1'));
+assert.equal((plan.filter.match(/crop=140:80:20:10:exact=1/g)||[]).length,2);
+assert.ok(plan.filter.includes('pad=320:180:112:72:color=black@0'));
+assert.equal(plan.total,1);
+console.log('Film, full overlay and picture-in-picture export graph verified.');
