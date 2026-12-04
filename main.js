@@ -588,16 +588,26 @@ ipcMain.handle('dj-analyze',async(_e,file)=>{
  const key=djProduction.keyEstimate(samples);let beat={};try{beat=await services.beats(file);}catch{}
  return {bpm:beat.bpm||null,beats:Array.isArray(beat.beats)?beat.beats.slice(0,10000):[],key};}finally{djBusy=false;}
 });
+const djStemCache=new Map();
 ipcMain.handle('dj-stems',async(ev,file)=>{
  if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp;
- try{file=djPath(file);if(!engine)throw Error(engineError);
+ try{file=djPath(file);if(!engine)throw Error(engineError);const st=await fsp.stat(file),key=JSON.stringify([file,st.size,st.mtimeMs]);const cached=djStemCache.get(key);if(cached&&(await Promise.all(cached.files.map(f=>fsp.stat(f).then(s=>s.isFile()&&s.size>44).catch(()=>false)))).every(Boolean))return cached;
  localAi ||= createAiRunner({root:path.join(app.getPath('userData'),'ai-media'),script:path.join(ASSETS,'snowcut-ai.py'),ffmpeg:FFMPEG,kindOf});
  const r=await localAi.run('stems',file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local stem separation'});});
  const stems=r.files, out=path.join(path.dirname(stems[0]),'instrumental.wav');temp=out;
  const args=['-hide_banner','-loglevel','error','-nostdin','-y'];for(const f of stems.slice(1))args.push('-protocol_whitelist','file,pipe','-i',f);
  args.push('-filter_complex','[0:a][1:a][2:a]amix=inputs=3:normalize=0:duration=longest,alimiter=limit=0.95:level=false:latency=true[m]','-map','[m]','-ac','2','-c:a','pcm_s24le',out);
  const result=await run(args);if(result.code!==0)throw Error(result.stderr.slice(-1000)||'Instrumental reconstruction failed.');
- temp=null;return {files:[...stems,out]};}finally{if(temp)await fsp.rm(temp,{force:true}).catch(()=>{});djBusy=false;}
+ temp=null;const resultFiles={files:[...stems,out]};djStemCache.set(key,resultFiles);if(djStemCache.size>24)djStemCache.delete(djStemCache.keys().next().value);return resultFiles;}finally{if(temp)await fsp.rm(temp,{force:true}).catch(()=>{});djBusy=false;}
+});
+ipcMain.handle('dj-stem-render',async(_e,job)=>{
+ if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp;
+ try{if(!job||!Array.isArray(job.files)||job.files.length!==4)throw Error('Four stem files required.');
+ const files=job.files.map(djPath);const meta=await Promise.all(files.map(probe));const durations=meta.map(p=>p.duration);
+ if(meta.some(p=>!p.hasAudio)||durations.some(d=>!Number.isFinite(d)||d<=0||d>900)||Math.max(...durations)-Math.min(...durations)>.1)throw Error('Choose aligned stems no longer than 15 minutes.');
+ const dir=path.join(app.getPath('videos'),'SnowCut','Mashups');await fsp.mkdir(dir,{recursive:true});const out=path.join(dir,'Stem Mix '+crypto.randomUUID().slice(0,12)+'.wav');temp=out;
+ const r=await run(djProduction.stemRenderArgs(files,job.gains,out));if(r.code!==0)throw Error(r.stderr.slice(-1000)||'Stem export failed.');temp=null;return out;
+ }finally{if(temp)await fsp.rm(temp,{force:true}).catch(()=>{});djBusy=false;}
 });
 ipcMain.handle('dj-open-session',async()=>{
  const pick=await dialog.showOpenDialog(win,{title:'Open SnowCut Mashup session',properties:['openFile'],filters:[{name:'Mashup JSON',extensions:['json']}]});

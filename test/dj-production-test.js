@@ -20,3 +20,6 @@ assert.ok(recommendCues(energy,120,0,2).every(c=>c.time<=10&&Math.abs(c.time*2-M
 assert.deepEqual(recommendCues(energy,0,0,2),[]);
 assert.ok(makeArrangement('blend',120,[{bpm:120,duration:200,cue:0},{bpm:120,duration:200,cue:0}],32)[0].duration===64);
 assert.throws(()=>makeArrangement('blend',120,tracks,65));
+
+const {stemRenderArgs}=require('../shared/dj-production');assert.throws(()=>stemRenderArgs(['a','b','c','d'],[0,0,0,0],'out'));assert.throws(()=>stemRenderArgs(['a','b','c','d'],[0,1,NaN,1],'out'));
+const stemDir=fs.mkdtempSync(path.join(os.tmpdir(),'snowcut-stem-test-'));try{const files=[440,660,110,880].map((hz,i)=>{const p=path.join(stemDir,i+'.wav');run(['-v','error','-y','-f','lavfi','-i','sine=frequency='+hz+':duration=2','-ac','2',p]);return p;});const out=path.join(stemDir,'out.wav');run(stemRenderArgs(files,[1,0,0,0],out));assert.ok(fs.statSync(out).size>10000);run(['-v','error','-i',out,'-f','null','-']);}finally{fs.rmSync(stemDir,{recursive:true,force:true});}
