@@ -542,14 +542,14 @@ function buildPlan(job) {
       }
       graph.push(`[${ti}:v]format=rgba${pre},trim=duration=${n(t.dur)}${fades},setpts=PTS-STARTPTS+${S}/TB[t${j}]`);
       let pos = 'x=0:y=0';
-      const F = n(Math.max(0.2, Math.min(1.2, t.dur / 3)));
+      const F = n(Math.max(t.kinetic ? 0.025 : 0.2, Math.min(1.2, t.dur / 3)));
       if (anim === 'rise') pos = `x=0:y='${n(t.rise || H * 0.06)}*pow(1-clip((t-${S})/${F},0,1),3)'`;
       else if (anim === 'slide') pos = `x='-${n(t.slide || W * 0.08)}*pow(1-clip((t-${S})/${F},0,1),3)':y=0`;
       else if (anim === 'right') pos = `x='${n(W*0.16)}*pow(1-clip((t-${S})/${F},0,1),3)':y=0`;
       else if (anim === 'bounce') pos = `x=0:y='-${n(H*0.18)}*pow(1-clip((t-${S})/${F},0,1),2)*cos(clip((t-${S})/${F},0,1)*12.566370614359172)'`;
       else if (anim === 'drift') pos = `x='${n(W*0.08)}*(clip((t-${S})/${n(Math.max(0.05,t.dur))},0,1)-0.5)':y=0`;
       else if (anim === 'credits') pos = `x=0:y='main_h-(t-${S})*${n(((t.scrollH || H) + H) / t.dur)}'`;
-      graph.push(`[${v}][t${j}]overlay=${pos}:eval=frame:eof_action=pass[vt${j}]`);
+      graph.push(`[${v}][t${j}]overlay=${pos}:eval=frame:eof_action=pass:enable='gte(t,${S})*lt(t,${n(t.start+t.dur)})'[vt${j}]`);
       v = `vt${j}`;
     });
     if (job.watermark && job.watermark.path) {

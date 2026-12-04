@@ -11,3 +11,13 @@ assert.equal(K.KINETIC_STYLES.length,20);const words=K.parseTimedWords('1,1.4,re
 const titles=K.makeKinetic(words,{start:5,in:1,out:3},'Impact');assert.equal(titles[0].start,5);assert.equal(titles[1].start,6);assert.equal(titles[0].text,'READY');
 assert.throws(()=>K.parseTimedWords('2,1,no'),/Invalid/);
 console.log('300 procedural audio recipes, 20 kinetic styles, timing and new export graphs verified.');
+
+const KT=new Function('makeTitle',code+'\nreturn {makeKinetic,scriptWords,groupRecognizedWords};')((style,start)=>({style,start}));
+const script=KT.scriptWords('READY SET GO',0,3);assert.equal(script.length,3);assert.equal(script[2].end,3);
+const plain=KT.makeKinetic(script,{start:10,in:0,out:3});assert.equal(plain[0].start,10);assert.equal(plain[2].start,12);
+assert.equal(KT.makeKinetic([{start:0,end:1,text:'gone'}],{start:0,in:0,out:2},'Impact',-2).length,0);
+assert.equal(KT.makeKinetic([{start:0,end:1,text:'clip'}],{start:0,in:0,out:2},'Impact',-.5)[0].dur,.5);
+assert.deepEqual(KT.scriptWords('a b c d',2,4,2).map(x=>x.text),['a b','c d']);
+assert.equal(KT.groupRecognizedWords([{start:0,end:.2,text:'one'},{start:.21,end:.4,text:'two'},{start:1,end:1.2,text:'three'}],2).length,2);
+assert.throws(()=>KT.scriptWords('a b c',0,.1),/duration/);
+console.log('Model-free typography, grouped words and negative-offset clipping verified.');

@@ -1,6 +1,6 @@
-import {store,trackLocked,makeAudioClip,makeSfxClip,makeOverlay,makeFilmClip} from './store.js';
+import {store,trackLocked,trackHidden,makeAudioClip,makeSfxClip,makeOverlay,makeFilmClip} from './store.js';
 import {el,toast,mediaUrl} from './util.js';
-import {KINETIC_STYLES,makeKinetic,parseTimedWords} from './kinetic.js';
+import {KINETIC_STYLES,makeKinetic,parseTimedWords,scriptWords,groupRecognizedWords} from './kinetic.js';
 import {motionPresets,titleFromPreset,transitionPresets} from './motion-presets.js';
 export async function assetsDialog({modal,library,preview}){
  const list=await window.snow.assetCatalog();let player,closed=false;
@@ -13,27 +13,65 @@ export async function assetsDialog({modal,library,preview}){
  }});}finally{closed=true;player?.pause();}
 }
 export async function kineticDialog({modal,preview}){
- const choices=[...store.project.music,...store.project.voice].filter(x=>store.mediaById(x.mediaId)?.status==='ready');
- if(!choices.length)return toast('Add a song to Music or a voice clip first.','error');
- const project=store.project;await modal({title:'Kinetic typography · Offline lyrics',width:690,body:close=>{
- const clipSel=el('select',{class:'field'},...choices.map((c,j)=>el('option',{value:String(j)},store.mediaById(c.mediaId).name+' @ '+c.start.toFixed(1)+'s')));
- const style=el('select',{class:'field'},...KINETIC_STYLES.map(x=>el('option',{value:x},x)));
- const manual=el('textarea',{class:'field',rows:6,placeholder:'Optional manual timing: start,end,word (source seconds)\n0.5,0.9,READY\n1.0,1.4,GO'});
- const offset=el('input',{class:'field',type:'number',step:.05,value:0,min:-30,max:30});
- const stat=el('p',{class:'hint'});let busy=false;
- const go=el('button',{class:'btn primary',onclick:async()=>{
- if(busy)return;busy=true;go.disabled=true;try{
- if(trackLocked(store.project,'titles'))throw Error('Unlock Titles first.');
- const c=choices[Number(clipSel.value)],m=store.mediaById(c.mediaId);stat.textContent='Preparing words locally…';
- const words=manual.value.trim()?parseTimedWords(manual.value):await window.snow.transcribeMedia(m.path,{model:'small.en',language:'en'});
- if(project!==store.project)throw Error('Project changed during transcription.');
- const titles=makeKinetic(words,c,style.value,Number(offset.value)||0);if(!titles.length)throw Error('No usable words in the selected clip.');
+ const project=store.project;
+ const choices=[...project.music,...project.voice,...project.sfx].filter(x=>{const m=store.mediaById(x.mediaId);return m?.status==='ready'&&!m.offline;});
+ let closed=false,unsubscribe=null;
+ try{await modal({title:'Kinetic Typography Studio · Offline',width:820,body:close=>{
+ const stat=el('p',{class:'hint',role:'status'},'Choose a mode. Typed text works without any model or audio.');
+ const clipSel=el('select',{class:'field','aria-label':'Audio source'},el('option',{value:'none'},'No audio / start at playhead'),...choices.map((c,j)=>el('option',{value:j},store.mediaById(c.mediaId).name+' @ '+c.start.toFixed(1)+'s')));
+ if(choices.length)clipSel.value='0';
+ const mode=el('select',{class:'field','aria-label':'Typography input mode'},el('option',{value:'script'},'Paste lyrics or text (no model)'),el('option',{value:'auto'},'Automatically transcribe local audio'),el('option',{value:'timed'},'Exact timestamps (CSV)'));
+ const style=el('select',{class:'field','aria-label':'Animation theme'},...KINETIC_STYLES.map(x=>el('option',{value:x},x)));
+ const model=el('select',{class:'field','aria-label':'Speech model'},el('option',{value:'small.en'},'Small English'),el('option',{value:'base.en'},'Base English'),el('option',{value:'small'},'Small multilingual'),el('option',{value:'base'},'Base multilingual'));
+ const modelStatus=el('p',{class:'hint'},'Checking local speech models…');
+ const manual=el('textarea',{class:'field',rows:8,'aria-label':'Lyrics or text',placeholder:'Type or paste the words to animate…'});
+ const offset=el('input',{class:'field',type:'number',step:.05,value:0,min:-30,max:30,'aria-label':'Timing adjustment'});
+ const length=el('input',{class:'field',type:'number',step:.1,value:10,min:.1,max:3600,'aria-label':'Duration seconds'});
+ const grouping=el('select',{class:'field','aria-label':'Words per title'},...Array.from({length:6},(_,i)=>el('option',{value:i+1},String(i+1))));
+ const previewText=el('div',{class:'kinetic-sample'},'YOUR WORDS');
+ const selected=()=>clipSel.value==='none'?null:choices[Number(clipSel.value)];
+ let installed=[],busy=false;
+ function setDuration(){const c=selected();if(c)length.value=Math.min(3600,Math.max(.1,c.out-c.in)).toFixed(2);}
+ function paintModel(){const item=installed.find(x=>x.id===model.value);modelStatus.textContent=item?.ready?'Speech model installed and ready.':'Selected speech model is not installed. Download once or use pasted lyrics without a model.';}
+ async function refreshModels(){const r=await window.snow.offlineModelStatus();if(closed)return;installed=r.speech||[];if(!installed.find(x=>x.id===model.value)?.ready){const ready=installed.find(x=>x.ready&&x.id.endsWith('.en'))||installed.find(x=>x.ready);if(ready)model.value=ready.id;}paintModel();}
+ const install=el('button',{type:'button',class:'btn small',onclick:async()=>{if(busy)return;busy=true;go.disabled=true;install.disabled=true;try{stat.textContent='Waiting for your approval to download the free local model…';const result=await window.snow.offlineModelInstall('speech',model.value);if(closed)return;if(result){installed=result.speech||[];paintModel();stat.textContent='Model installed.';}else stat.textContent='Installation cancelled.';}catch(e){stat.textContent=e.message;}finally{busy=false;go.disabled=false;install.disabled=false;}}},'Install selected speech model');
+ const modelBox=el('div',{class:'kinetic-model'},model,install,modelStatus);
+ function paintMode(){modelBox.hidden=mode.value!=='auto';manual.hidden=mode.value==='auto';length.disabled=mode.value!=='script';manual.placeholder=mode.value==='timed'?'0.5,0.9,READY\n1.0,1.4,GO (source seconds)':'Paste lyrics or type your own words…';}
+ function paintSample(){previewText.textContent=manual.value.trim().split(/\s+/).slice(0,Number(grouping.value)).join(' ').toUpperCase()||'YOUR WORDS';}
+ clipSel.onchange=setDuration;mode.onchange=paintMode;model.onchange=paintModel;manual.oninput=grouping.onchange=paintSample;
+ setDuration();paintMode();paintSample();
+ refreshModels().catch(e=>{if(!closed)modelStatus.textContent='Speech model check failed: '+e.message;});
+ unsubscribe=window.snow.onTaskProgress?.(e=>{if(closed||!busy)return;if(String(e.task||'').startsWith('transcript:')||e.task==='offline-setup')stat.textContent=(e.stage||'Working locally')+(Number.isFinite(e.p)?' · '+Math.round(e.p*100)+'%':'');});
+ const go=el('button',{type:'button',class:'btn primary',onclick:async()=>{
+ if(busy)return;busy=true;go.disabled=true;install.disabled=true;
+ try{
+ if(project!==store.project)throw Error('Project changed. Reopen Typography Studio.');
+ if(trackLocked(project,'titles'))throw Error('Unlock the Titles track first.');
+ if(trackHidden(project,'titles'))throw Error('Unhide the Titles track using its eye control first.');
+ const c=selected(),source=c?{...c}:{start:preview.time,in:0,out:Number(length.value)};
+ const shift=Number(offset.value);if(!Number.isFinite(shift)||Math.abs(shift)>30)throw Error('Timing adjustment must be between -30 and 30 seconds.');
+ const group=Number(grouping.value),theme=style.value;let words;
+ if(mode.value==='auto'){
+  if(!c)throw Error('Choose an audio clip on Music, Voice or SFX, or use pasted text.');
+  if(!installed.find(x=>x.id===model.value)?.ready){await refreshModels();if(!installed.find(x=>x.id===model.value)?.ready)throw Error('Install a speech model first or switch to pasted text.');}
+  const m=store.mediaById(c.mediaId);if(!m||m.offline)throw Error('The audio source is unavailable.');
+  stat.textContent='Recognizing words locally…';words=groupRecognizedWords(await window.snow.transcribeMedia(m.path,{model:model.value,language:model.value.endsWith('.en')?'en':'auto'}),group);
+ }else if(mode.value==='timed'){
+  words=parseTimedWords(manual.value);if(!c){source.out=Math.max(0,...words.map(w=>w.end));}
+ }else{
+  const duration=Number(length.value);if(!Number.isFinite(duration)||duration<.1||duration>3600)throw Error('Choose a duration between 0.1 and 3,600 seconds.');
+  const end=c?Math.min(c.out,c.in+duration):duration;source.out=end;words=scriptWords(manual.value,source.in,end,group);
+ }
+ if(closed)return;
+ if(project!==store.project||c&&![...project.music,...project.voice,...project.sfx].some(x=>x.id===c.id&&x.start===source.start&&x.in===source.in&&(mode.value==='script'?x.out>=source.out:x.out===source.out)))throw Error('Audio clip or project changed. Generate again.');
+ const titles=makeKinetic(words,source,theme,shift);if(!titles.length)throw Error('No usable words in the selected time range. Check the duration or timestamps.');
  if(!store.update(p=>p.titles.push(...titles)))throw Error('Could not add titles.');
- store.select({track:'titles',id:titles[0].id});preview.seek(titles[0].start);toast(titles.length+' editable word titles added','ok');close(true);
- }catch(err){stat.textContent=String(err.message||err);}finally{busy=false;go.disabled=false;}
- }},'Generate word layers');
- return el('div',{},el('p',{class:'hint'},'Uses installed Whisper Small English locally. Song transcription is approximate; for best accuracy isolate vocals or enter exact word timestamps. Existing titles are preserved.'),el('label',{},'Song / voice'),clipSel,el('label',{},'Animation theme'),style,el('label',{},'Timing adjustment (seconds)'),offset,manual,go,stat);
- }});
+ store.select({track:'titles',id:titles[0].id});preview.pause();preview.seek(titles[0].start+titles[0].dur/2);toast(titles.length+' editable typography titles added','ok');close(true);
+ }catch(e){if(!closed)stat.textContent=String(e.message||e);}finally{busy=false;go.disabled=false;install.disabled=false;}
+ }},'Generate typography');
+ const label=(name,node)=>el('label',{class:'dj-control'},name,node);
+ return el('div',{class:'kinetic-dialog'},el('p',{class:'hint'},'Paste your own words, use exact timestamps, or recognize audio locally. Pasted text is evenly spaced, not automatically matched to singing. Existing titles are preserved.'),label('Input mode',mode),label('Audio source / placement',clipSel),modelBox,manual,el('div',{class:'kinetic-options'},label('Theme',style),label('Duration (seconds)',length),label('Words per title',grouping),label('Timing shift (seconds)',offset)),previewText,go,stat);
+ }});}finally{closed=true;unsubscribe?.();}
 }
 export async function captureDialog({modal,library,preview}){
  let screen,cam,mic,record,output,raf=0,promptRaf=0,timer,closed=false,chunks=[],bytes=0,savePromise;

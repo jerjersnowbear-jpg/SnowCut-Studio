@@ -258,7 +258,7 @@ export async function buildJob({ W, H, quality = 'high', outPath, customLut, cus
           return;
         }
         files[`title_${i}.png`] = canvasPng(W, H, (g) => drawTitle(g, W, H, t, p.look, 1));
-        titles.push({ path: `title_${i}.png`, start: t.start, dur, fade: t.anim === 'none' ? 0 : t.fade ?? 0.6, anim: t.anim === 'type' ? 'fade' : t.anim || 'fade', rise: H * 0.06, slide: W * 0.08 });
+        titles.push({ path: `title_${i}.png`, start: t.start, dur, fade: t.anim === 'none' ? 0 : t.fade ?? 0.6, anim: t.anim === 'type' ? 'fade' : t.anim || 'fade', kinetic:!!t.kinetic, rise: H * 0.06, slide: W * 0.08 });
       });
     const wm = p.watermark;
     const lm = wm.mediaId ? store.mediaById(wm.mediaId) : null;

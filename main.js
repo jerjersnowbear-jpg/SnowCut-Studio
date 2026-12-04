@@ -537,7 +537,7 @@ if (!gotLock) {
             last=JSON.stringify(state);
             if(state.failed)throw Error('Renderer startup failure: '+state.failed);
             if(state.ready&&state.menus>0&&state.workspaces>=8&&state.tabs>0&&state.tracks>=7&&state.exportLabel.trim()){
-              const result=await wc.executeJavaScript(`(async()=>{const math=await import('./js/dj-math.mjs');const dj=await import('./js/dj-studio.js');const mash=await import('./js/mashup-studio.js');const stem=await import('./js/stem-studio.js');return typeof dj.djStudio==='function'&&typeof mash.mashupStudio==='function'&&typeof stem.stemStudio==='function'&&math.beatGrid(120,0,2).length===4;})()`);
+              const result=await wc.executeJavaScript(`(async()=>{const math=await import('./js/dj-math.mjs');const dj=await import('./js/dj-studio.js');const mash=await import('./js/mashup-studio.js');const stem=await import('./js/stem-studio.js');const k=await import('./js/kinetic.js');const titles=k.makeKinetic(k.scriptWords('READY GO',0,2),{start:0,in:0,out:2});return typeof dj.djStudio==='function'&&typeof mash.mashupStudio==='function'&&typeof stem.stemStudio==='function'&&math.beatGrid(120,0,2).length===4&&titles.length===2&&titles[0].text==='READY';})()`);
               if(!result)throw Error('DJ renderer module smoke test failed');
               console.log('Packaged editor startup and DJ imports passed: '+last);app.exit(0);return;
             }

@@ -463,7 +463,7 @@ export function watermarkRect(wm, imgW, imgH, W, H, bar = 0) {
 
 /** Animation offset of a title at time `time` (pixels). */
 export function titleOffset(t, time, W, H) {
-  const F = Math.max(0.2, Math.min(1.2, t.dur / 3));
+  const F = Math.max(t.kinetic ? 0.025 : 0.2, Math.min(1.2, t.dur / 3));
   const p = Math.max(0, Math.min(1, (time - t.start) / F));
   const e = Math.pow(1 - p, 3);
   if (t.anim === 'rise') return { x: 0, y: H * 0.06 * e };
