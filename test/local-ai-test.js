@@ -11,3 +11,5 @@ const ai=createAiRunner({root:'.',script:'none',ffmpeg:'none',kindOf:()=>null});
   await assert.rejects(ai.run('cutout',require('path').resolve('x')),/Choose/);
   assert.equal(ai.cancel(),false);
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+const {managedPython}=require('../shared/stem-setup');assert.equal(managedPython('root','win32'),require('path').join('root','Scripts','python.exe'));assert.equal(managedPython('root','linux'),require('path').join('root','bin','python'));

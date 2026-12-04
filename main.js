@@ -11,6 +11,7 @@ const { buildPlan, encoderArgs } = require('./shared/render-plan');
 const services = require('./services');
 const services2 = require('./services2');
 const { createAiRunner } = require('./local-ai');
+const stemSetup=require('./shared/stem-setup');
 const {localProtocol,modelHost,modelSource}=require('./offline-policy');
 let modelSetupActive=false;
 
@@ -536,7 +537,7 @@ if (!gotLock) {
             last=JSON.stringify(state);
             if(state.failed)throw Error('Renderer startup failure: '+state.failed);
             if(state.ready&&state.menus>0&&state.workspaces>=8&&state.tabs>0&&state.tracks>=7&&state.exportLabel.trim()){
-              const result=await wc.executeJavaScript(`(async()=>{const math=await import('./js/dj-math.mjs');const dj=await import('./js/dj-studio.js');const mash=await import('./js/mashup-studio.js');return typeof dj.djStudio==='function'&&typeof mash.mashupStudio==='function'&&math.beatGrid(120,0,2).length===4;})()`);
+              const result=await wc.executeJavaScript(`(async()=>{const math=await import('./js/dj-math.mjs');const dj=await import('./js/dj-studio.js');const mash=await import('./js/mashup-studio.js');const stem=await import('./js/stem-studio.js');return typeof dj.djStudio==='function'&&typeof mash.mashupStudio==='function'&&typeof stem.stemStudio==='function'&&math.beatGrid(120,0,2).length===4;})()`);
               if(!result)throw Error('DJ renderer module smoke test failed');
               console.log('Packaged editor startup and DJ imports passed: '+last);app.exit(0);return;
             }
@@ -574,7 +575,7 @@ ipcMain.handle('local-ai-run', async (ev, action, file) => {
   let model=null;if(action==='upscale'){const pick=await dialog.showOpenDialog(win,{title:'Choose local FSRCNN x2 model',properties:['openFile'],filters:[{name:'TensorFlow model',extensions:['pb']}]});if(pick.canceled)return null;model=pick.filePaths[0];}
   return localAi.run(action,file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local AI processing'});},model);
 });
-ipcMain.handle('local-ai-cancel', () => localAi?.cancel() || false);
+ipcMain.handle('local-ai-cancel', () => djLocalAi?.cancel() || localAi?.cancel() || false);
 
 const djProduction=require('./shared/dj-production');
 let djBusy=false;
@@ -588,14 +589,17 @@ ipcMain.handle('dj-analyze',async(_e,file)=>{
  const key=djProduction.keyEstimate(samples);let beat={};try{beat=await services.beats(file);}catch{}
  return {bpm:beat.bpm||null,beats:Array.isArray(beat.beats)?beat.beats.slice(0,10000):[],key};}finally{djBusy=false;}
 });
-const djStemCache=new Map();
+const djStemCache=new Map();let djLocalAi;
+const stemEnv=()=>path.join(app.getPath('userData'),'stem-python');
+ipcMain.handle('dj-model-status',async()=>{if(djBusy)throw Error('Another DJ job is running.');djBusy=true;try{return await stemSetup.checkStemModel(stemEnv());}finally{djBusy=false;}});
+ipcMain.handle('dj-model-setup',async(ev)=>{if(djBusy)throw Error('Another DJ job is running.');const choice=await dialog.showMessageBox(win,{type:'question',title:'Install local stem engine?',message:'One-time internet download of free Python dependencies and Demucs model. Several GB of disk space may be required. No audio will be uploaded. Python 3.11 must already be installed.',buttons:['Cancel','Install local model'],defaultId:0,cancelId:0});if(choice.response!==1)return null;if(djBusy)throw Error('Another DJ job is running.');djBusy=true;try{const r=await stemSetup.installStemModel(stemEnv(),()=>{});djLocalAi=null;return r;}finally{djBusy=false;}});
 async function stemCacheFile(key){const dir=path.join(app.getPath('userData'),'stem-cache-index');await fsp.mkdir(dir,{recursive:true});return path.join(dir,crypto.createHash('sha256').update(key).digest('hex')+'.json');}
 async function validCachedStems(entry){if(!entry||!Array.isArray(entry.files)||entry.files.length!==5)return false;const root=path.resolve(app.getPath('userData'),'ai-media')+path.sep;if(!entry.files.every(f=>typeof f==='string'&&path.resolve(f).startsWith(root)))return false;return (await Promise.all(entry.files.map(f=>fsp.stat(f).then(s=>s.isFile()&&s.size>44).catch(()=>false)))).every(Boolean);}
 ipcMain.handle('dj-stems',async(ev,file)=>{
  if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp;
  try{file=djPath(file);if(!engine)throw Error(engineError);const st=await fsp.stat(file),key=JSON.stringify([file,st.size,st.mtimeMs]);const index=await stemCacheFile(key);let cached=djStemCache.get(key);if(!cached)try{cached=JSON.parse(await fsp.readFile(index,'utf8'));}catch{}if(await validCachedStems(cached))return cached;
- localAi ||= createAiRunner({root:path.join(app.getPath('userData'),'ai-media'),script:path.join(ASSETS,'snowcut-ai.py'),ffmpeg:FFMPEG,kindOf});
- const r=await localAi.run('stems',file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local stem separation'});});
+ djLocalAi ||= createAiRunner({root:path.join(app.getPath('userData'),'ai-media'),script:path.join(ASSETS,'snowcut-ai.py'),ffmpeg:FFMPEG,kindOf,python:await stemSetup.chooseStemPython(stemEnv())});
+ const r=await djLocalAi.run('stems',file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local stem separation'});});
  const stems=r.files, out=path.join(path.dirname(stems[0]),'instrumental.wav');temp=out;
  const args=['-hide_banner','-loglevel','error','-nostdin','-y'];for(const f of stems.slice(1))args.push('-protocol_whitelist','file,pipe','-i',f);
  args.push('-filter_complex','[0:a][1:a][2:a]amix=inputs=3:normalize=0:duration=longest,alimiter=limit=0.95:level=false:latency=true[m]','-map','[m]','-ac','2','-c:a','pcm_s24le',out);
