@@ -187,3 +187,6 @@ Analyze local tracks up to 15 minutes for relative RMS energy, low-frequency ene
 Each deck offers a draggable jog seek wheel (not a vinyl scratch emulator), previous/next-beat controls, half/quarter-beat repeat loops, tempo-linked echo delay, and locally generated room reverb. Eight original synthesized performance pads feed the master and recording; up to eight simultaneous voices. Mashup insertion can include transition markers and estimated bar markers on the video timeline. These are arrangement-based guides, not detected downbeats. Marker insertion is undoable with the audio clip. No network or external sample downloads.
 
 Version 4.2.1 identifies the energy-analysis, performance-effects and video-marker updates. Windows device-level acceptance testing is still required.
+
+### 4.2.2 startup hotfix
+The custom local protocol now serves `.mjs` modules as JavaScript instead of `application/octet-stream`. A failed module import previously left the editor shell empty. A startup loader displays a copyable diagnostic and retry control on errors. CI checks the renderer import graph and runs a packaged Electron startup smoke test before uploading installers. Existing projects and source media are not migrated or deleted by this fix.

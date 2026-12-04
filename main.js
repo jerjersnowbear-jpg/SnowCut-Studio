@@ -57,6 +57,7 @@ protocol.registerSchemesAsPrivileged([
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -408,7 +409,7 @@ function fileArg(argv) {
   return argv.slice(1).find((a) => a && a.toLowerCase().endsWith('.snowcut') && fs.existsSync(a)) || null;
 }
 
-function createWindow() {
+function createWindow({smoke=false}={}) {
   win = new BrowserWindow({
     width: 1600,
     height: 960,
@@ -427,8 +428,8 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => {
-    win.maximize();
-    win.show();
+    if(!smoke){win.maximize();
+    win.show();}
   });
   win.loadURL(`${SCHEME}://app/index.html`);
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
@@ -520,6 +521,30 @@ if (!gotLock) {
           app.exit(1);
         } finally { await fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); }
       })().catch((err) => { console.error(err); app.exit(1); });
+      return;
+    }
+    if(process.argv.includes('--ui-smoke-test')){
+      (async()=>{
+        createWindow({smoke:true});
+        const wc=win.webContents, deadline=Date.now()+45000;
+        let last='Editor initialization not complete';
+        while(Date.now()<deadline){
+          if(wc.isDestroyed())throw Error('Renderer closed during startup');
+          let state;
+          try{state=await wc.executeJavaScript(`({ready:!!window.__snowcut,failed:document.querySelector('#startupFailure')?.textContent||'',menus:document.querySelectorAll('#fileButtons button').length,workspaces:document.querySelectorAll('#workspaceModes button').length,tabs:document.querySelectorAll('#tabs button').length,tracks:document.querySelectorAll('#timeline .tl-lane').length,exportLabel:document.querySelector('#exportBtn')?.textContent||''})`);}catch(err){last=String(err);}
+          if(state){
+            last=JSON.stringify(state);
+            if(state.failed)throw Error('Renderer startup failure: '+state.failed);
+            if(state.ready&&state.menus>0&&state.workspaces>=8&&state.tabs>0&&state.tracks>=7&&state.exportLabel.trim()){
+              const result=await wc.executeJavaScript(`(async()=>{const math=await import('./js/dj-math.mjs');const dj=await import('./js/dj-studio.js');const mash=await import('./js/mashup-studio.js');return typeof dj.djStudio==='function'&&typeof mash.mashupStudio==='function'&&math.beatGrid(120,0,2).length===4;})()`);
+              if(!result)throw Error('DJ renderer module smoke test failed');
+              console.log('Packaged editor startup and DJ imports passed: '+last);app.exit(0);return;
+            }
+          }
+          await new Promise(resolve=>setTimeout(resolve,250));
+        }
+        throw Error('Editor did not initialize: '+last);
+      })().catch(err=>{console.error(err);app.exit(1);});
       return;
     }
     pendingOpen = fileArg(process.argv);

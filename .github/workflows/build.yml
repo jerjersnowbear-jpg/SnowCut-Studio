@@ -39,6 +39,14 @@ jobs:
           $p = Start-Process -FilePath $exe -ArgumentList '--media-smoke-test' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Packaged media smoke test failed: $($p.ExitCode)" }
 
+      - name: Smoke test packaged Windows editor startup
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'dist\win-unpacked\SnowCut Studio.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '--ui-smoke-test' -PassThru
+          if (!$p.WaitForExit(90000)) { Stop-Process -Id $p.Id -Force; throw 'Packaged editor startup test timed out' }
+          if ($p.ExitCode -ne 0) { throw "Packaged editor startup failed: $($p.ExitCode)" }
+
       - name: Upload installer and portable executable
         uses: actions/upload-artifact@v4
         with:
