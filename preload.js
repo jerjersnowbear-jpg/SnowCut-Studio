@@ -8,6 +8,9 @@ const on = (channel) => (cb) => {
 };
 
 contextBridge.exposeInMainWorld('snow', {
+  djStemPlan: (m,b,d,s)=>ipcRenderer.invoke('dj-stem-plan',m,b,d,s),
+  djStemSplit: (r,t)=>ipcRenderer.invoke('dj-stem-split',r,t),
+  djOpenReconstruction: ()=>ipcRenderer.invoke('dj-open-reconstruction'),
   djStems: p=>ipcRenderer.invoke('dj-stems',p),
   djStemRender: job=>ipcRenderer.invoke('dj-stem-render',job),
   djOpenSession: ()=>ipcRenderer.invoke('dj-open-session'),

@@ -34,7 +34,7 @@ function makeArrangement(style,bpm,tracks,bars=8){
  }
 }
 function renderArgs(files,rows,format,out){
- if(!Array.isArray(files)||files.length<2||files.length>4||!Array.isArray(rows)||rows.length<1||rows.length>32||!['wav','flac'].includes(format))throw Error('Invalid mix configuration.');
+ if(!Array.isArray(files)||files.length<2||files.length>8||!Array.isArray(rows)||rows.length<1||rows.length>64||!['wav','flac'].includes(format))throw Error('Invalid mix configuration.');
  const num=(v,min,max,name)=>{if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max)throw Error('Invalid '+name);return v;};
  const fmt=n=>Number(n.toFixed(6)).toString(),filters=[],args=['-hide_banner','-loglevel','error','-nostdin','-y'];for(const f of files)args.push('-protocol_whitelist','file,pipe','-i',f);
  const refs=files.map((_,i)=>rows.map((r,j)=>r.source===i?j:null).filter(j=>j!==null));
@@ -47,6 +47,7 @@ function renderArgs(files,rows,format,out){
  if(pitch!==0)chain.push('asetrate='+fmt(48000*p),'aresample=48000');
  let t=tempo/p;while(t>2){chain.push('atempo=2');t/=2;}while(t<.5){chain.push('atempo=0.5');t*=2;}chain.push('atempo='+fmt(t),'apad','atrim=duration='+fmt(duration),'volume='+fmt(gain));
  if(fi>0)chain.push('afade=t=in:st=0:d='+fmt(fi)+':curve=qsin');if(fo>0)chain.push('afade=t=out:st='+fmt(duration-fo)+':d='+fmt(fo)+':curve=qsin');
+ const pan=num(r.pan??0,-1,1,'pan');if(pan!==0)chain.push('pan=stereo|c0='+fmt(pan>0?1-pan:1)+'*c0|c1='+fmt(pan<0?1+pan:1)+'*c1');
  chain.push('adelay='+Math.round(start*1000)+':all=1');
  filters.push((refs[source].length>1?'[s'+j+']':'['+source+':a:0]')+chain.join(',')+'[r'+j+']');
  });
@@ -79,4 +80,26 @@ function recommendCues(profile,bpm,anchor,needed=8){
  const picks=[];for(const c of options.sort((a,b)=>b.score-a.score)){const time=snap(c.time);if(time>end||time<0||picks.some(p=>Math.abs(p.time-time)<beat*4))continue;picks.push({time:Number(time.toFixed(3)),label:c.label,score:Number(c.score.toFixed(3))});if(picks.length===6)break;}return picks;
 }
 function stemRenderArgs(files,gains,out){if(!Array.isArray(files)||files.length!==4||!Array.isArray(gains)||gains.length!==4||gains.some(x=>typeof x!=='number'||!Number.isFinite(x)||x<0||x>1.5)||!gains.some(x=>x>0))throw Error('Choose at least one audible stem and valid volume levels.');const args=['-hide_banner','-loglevel','error','-nostdin','-y'];for(const file of files)args.push('-protocol_whitelist','file,pipe','-i',file);const graph=gains.map((g,i)=>'['+i+':a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume='+Number(g.toFixed(4))+'[s'+i+']').join(';')+';[s0][s1][s2][s3]amix=inputs=4:duration=longest:normalize=0,alimiter=limit=0.95:level=false:latency=true[m]';return [...args,'-filter_complex',graph,'-map','[m]','-vn','-ar','48000','-ac','2','-c:a','pcm_s24le',out];}
-module.exports={stemRenderArgs,energyProfile,recommendCues,keyEstimate,pitchMatch,makeArrangement,renderArgs,measureArgs,parseLoudness,masterArgs,outputCodec};
+function stemPlan(mode,bpm,seconds,songs){
+ if(!Number.isFinite(bpm)||bpm<40||bpm>240||!Number.isFinite(seconds)||seconds<2||seconds>300||!Array.isArray(songs)||songs.length<1||songs.length>2)throw Error('Choose valid target BPM and length (2–300 seconds).');
+ const src=songs.map(s=>{const tempo=bpm/s.bpm;if(!Number.isFinite(s.duration)||!Number.isFinite(s.cue)||s.cue<0||s.cue>=s.duration||!Number.isFinite(tempo)||tempo<.5||tempo>2)throw Error('Check source BPM and cue.');return {...s,tempo,available:(s.duration-s.cue)/tempo};});
+ const total=Math.min(seconds,...src.map(s=>s.available));if(total<2)throw Error('Not enough source audio after cue.');
+ const step=Math.min(480/bpm,total/4);
+ const row=(song,stem,start=0,end=total,gain=.8)=>{const s=src[song],duration=end-start;return {source:song*4+stem,start,duration,offset:s.cue+start*s.tempo,tempo:s.tempo,pitch:0,gain,fadeIn:Math.min(.035,duration/2),fadeOut:Math.min(.035,duration/2),pan:0};};
+ const all=(s=0)=>[0,1,2,3].map(i=>row(s,i));const need=()=>{if(src.length!==2)throw Error('Prepare two songs for this preset.');};
+ switch(mode){
+ case 'original':return all();
+ case 'instrumental':return [1,2,3].map(i=>row(0,i));
+ case 'vocals':return [row(0,0,0,total,1)];
+ case 'no-bass':return [0,1,3].map(i=>row(0,i));
+ case 'cinematic':return [row(0,0),row(0,3,step),row(0,1,step*2),row(0,2,step*3)];
+ case 'vocal-swap':need();return [row(1,0,0,total,1),...[1,2,3].map(i=>row(0,i))];
+ case 'bass-swap':need();return [row(1,2),...[0,1,3].map(i=>row(0,i))];
+ case 'drum-swap':need();return [row(1,1),...[0,2,3].map(i=>row(0,i))];
+ case 'hype':need();return [row(0,0,0,total/2),row(0,1,0,total/2),row(0,3,0,total/2),row(0,2,step,total/2),...[0,1,2,3].map(i=>row(1,i,total/2,total))];
+ case 'blend':need();return [...all(0),...all(1)].map(r=>({...r,gain:.45}));
+ default:throw Error('Unknown stem preset.');
+ }
+}
+function splitStemRow(row,at){if(!row||!Number.isFinite(at)||at-row.start<.1||row.start+row.duration-at<.1)throw Error('Split must be at least 0.1 seconds from both ends.');const a=at-row.start,b=row.duration-a;return [{...row,duration:a,fadeIn:Math.min(row.fadeIn,a/2),fadeOut:Math.min(.015,a/2)},{...row,start:at,duration:b,offset:row.offset+a*row.tempo,fadeIn:Math.min(.015,b/2),fadeOut:Math.min(row.fadeOut,b/2)}];}
+module.exports={stemPlan,splitStemRow,stemRenderArgs,energyProfile,recommendCues,keyEstimate,pitchMatch,makeArrangement,renderArgs,measureArgs,parseLoudness,masterArgs,outputCodec};

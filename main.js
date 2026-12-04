@@ -589,16 +589,18 @@ ipcMain.handle('dj-analyze',async(_e,file)=>{
  return {bpm:beat.bpm||null,beats:Array.isArray(beat.beats)?beat.beats.slice(0,10000):[],key};}finally{djBusy=false;}
 });
 const djStemCache=new Map();
+async function stemCacheFile(key){const dir=path.join(app.getPath('userData'),'stem-cache-index');await fsp.mkdir(dir,{recursive:true});return path.join(dir,crypto.createHash('sha256').update(key).digest('hex')+'.json');}
+async function validCachedStems(entry){if(!entry||!Array.isArray(entry.files)||entry.files.length!==5)return false;const root=path.resolve(app.getPath('userData'),'ai-media')+path.sep;if(!entry.files.every(f=>typeof f==='string'&&path.resolve(f).startsWith(root)))return false;return (await Promise.all(entry.files.map(f=>fsp.stat(f).then(s=>s.isFile()&&s.size>44).catch(()=>false)))).every(Boolean);}
 ipcMain.handle('dj-stems',async(ev,file)=>{
  if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp;
- try{file=djPath(file);if(!engine)throw Error(engineError);const st=await fsp.stat(file),key=JSON.stringify([file,st.size,st.mtimeMs]);const cached=djStemCache.get(key);if(cached&&(await Promise.all(cached.files.map(f=>fsp.stat(f).then(s=>s.isFile()&&s.size>44).catch(()=>false)))).every(Boolean))return cached;
+ try{file=djPath(file);if(!engine)throw Error(engineError);const st=await fsp.stat(file),key=JSON.stringify([file,st.size,st.mtimeMs]);const index=await stemCacheFile(key);let cached=djStemCache.get(key);if(!cached)try{cached=JSON.parse(await fsp.readFile(index,'utf8'));}catch{}if(await validCachedStems(cached))return cached;
  localAi ||= createAiRunner({root:path.join(app.getPath('userData'),'ai-media'),script:path.join(ASSETS,'snowcut-ai.py'),ffmpeg:FFMPEG,kindOf});
  const r=await localAi.run('stems',file,p=>{if(!ev.sender.isDestroyed())ev.sender.send('task-progress',{task:'local-ai',p,stage:'Local stem separation'});});
  const stems=r.files, out=path.join(path.dirname(stems[0]),'instrumental.wav');temp=out;
  const args=['-hide_banner','-loglevel','error','-nostdin','-y'];for(const f of stems.slice(1))args.push('-protocol_whitelist','file,pipe','-i',f);
  args.push('-filter_complex','[0:a][1:a][2:a]amix=inputs=3:normalize=0:duration=longest,alimiter=limit=0.95:level=false:latency=true[m]','-map','[m]','-ac','2','-c:a','pcm_s24le',out);
  const result=await run(args);if(result.code!==0)throw Error(result.stderr.slice(-1000)||'Instrumental reconstruction failed.');
- temp=null;const resultFiles={files:[...stems,out]};djStemCache.set(key,resultFiles);if(djStemCache.size>24)djStemCache.delete(djStemCache.keys().next().value);return resultFiles;}finally{if(temp)await fsp.rm(temp,{force:true}).catch(()=>{});djBusy=false;}
+ temp=null;const resultFiles={files:[...stems,out]};djStemCache.set(key,resultFiles);await fsp.writeFile(index,JSON.stringify(resultFiles),'utf8').catch(()=>{});if(djStemCache.size>24)djStemCache.delete(djStemCache.keys().next().value);return resultFiles;}finally{if(temp)await fsp.rm(temp,{force:true}).catch(()=>{});djBusy=false;}
 });
 ipcMain.handle('dj-stem-render',async(_e,job)=>{
  if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp;
@@ -632,9 +634,18 @@ ipcMain.handle('dj-recommend',(_e,p,bpm,anchor,needed)=>{
 });
 ipcMain.handle('dj-arrange',(_e,style,bpm,tracks,bars)=>djProduction.makeArrangement(style,bpm,tracks,bars));
 ipcMain.handle('dj-pitch-match',(_e,a,b)=>djProduction.pitchMatch(a,b));
+ipcMain.handle('dj-stem-plan',(_e,mode,bpm,seconds,songs)=>djProduction.stemPlan(mode,bpm,seconds,songs));
+ipcMain.handle('dj-stem-split',(_e,row,at)=>djProduction.splitStemRow(row,at));
+ipcMain.handle('dj-open-reconstruction',async()=>{
+ const pick=await dialog.showOpenDialog(win,{title:'Open Stem Studio session',properties:['openFile'],filters:[{name:'Stem Studio JSON',extensions:['json']}]});
+ if(pick.canceled||!pick.filePaths[0])return null;
+ const file=pick.filePaths[0],stat=await fsp.stat(file);if(!stat.isFile()||stat.size>262144)throw Error('Invalid session size.');
+ const s=JSON.parse(await fsp.readFile(file,'utf8'));if(s?.schema!=='snowcut-stem-pro-1'||!Array.isArray(s.files)||![4,8].includes(s.files.length)||!Number.isFinite(s.bpm)||s.bpm<40||s.bpm>240)throw Error('Invalid Stem Studio session.');
+ const files=s.files.map(djPath);djProduction.renderArgs(files,s.rows,'wav','validation.wav');return {files,rows:s.rows,bpm:s.bpm};
+});
 ipcMain.handle('dj-render',async(_e,job)=>{
  if(djBusy)throw Error('Another DJ analysis or render is running.');djBusy=true;let temp,intermediate;
- try{if(!job||!Array.isArray(job.files)||job.files.length!==2||!['wav','flac'].includes(job.format))throw Error('Invalid mix.');
+ try{if(!job||!Array.isArray(job.files)||job.files.length<2||job.files.length>8||!['wav','flac'].includes(job.format))throw Error('Invalid mix.');
  const files=job.files.map(djPath),dir=path.join(app.getPath('videos'),'SnowCut','Mashups');await fsp.mkdir(dir,{recursive:true});
  const out=path.join(dir,'Mashup '+new Date().toISOString().replace(/[:.]/g,'-')+' '+crypto.randomUUID().slice(0,8)+'.'+job.format);temp=out;
  const target=job.target??null;if(target!==null&&![-11,-14,-16,-23].includes(target))throw Error('Invalid loudness target.');
